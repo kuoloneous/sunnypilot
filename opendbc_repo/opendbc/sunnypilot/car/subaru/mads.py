@@ -42,7 +42,11 @@ class MadsCarState(MadsCarStateBase):
     cp_cam = can_parsers[Bus.cam]
 
     self.prev_lkas_button = self.lkas_button
-    if not self.CP.flags & SubaruFlags.PREGLOBAL:
+    if self.CP.flags & SubaruFlags.PREGLOBAL:
+      # All pre-global DBCs have ES_DashStatus (Forester 0x163, Outback/Legacy 0x166).
+      # LKAS_Button (bit 38) is Forester-only; .get keeps other pre-global platforms at 0.
+      self.lkas_button = int(cp_cam.vl["ES_DashStatus"].get("LKAS_Button", 0))
+    else:
       self.lkas_button = cp_cam.vl["ES_LKAS_State"]["LKAS_Dash_State"]
 
     ret.buttonEvents = self.create_lkas_button_events(self.lkas_button, self.prev_lkas_button, {1: ButtonType.lkas})

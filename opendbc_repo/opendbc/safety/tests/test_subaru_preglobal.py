@@ -26,6 +26,8 @@ class TestSubaruPreglobalSafety(common.CarSafetyTest, common.DriverTorqueSteerin
 
   def setUp(self):
     self.packer = CANPackerSafety(self.DBC)
+    # Forester pre-global ES_DashStatus (0x163) carries LKAS_Button; outback DBCs do not.
+    self.packer_forester = CANPackerSafety("subaru_forester_2017_generated")
     self.safety = libsafety_py.libsafety
     self.safety.set_safety_hooks(CarParams.SafetyModel.subaruPreglobal, self.FLAGS)
     self.safety.init_tests()
@@ -58,6 +60,10 @@ class TestSubaruPreglobalSafety(common.CarSafetyTest, common.DriverTorqueSteerin
   def _pcm_status_msg(self, enable):
     values = {"Cruise_Activated": enable}
     return self.packer.make_can_msg_safety("CruiseControl", 0, values)
+
+  def _lkas_button_msg(self, enabled):
+    values = {"LKAS_Button": enabled}
+    return self.packer_forester.make_can_msg_safety("ES_DashStatus", 2, values)
 
 
 class TestSubaruPreglobalReversedDriverTorqueSafety(TestSubaruPreglobalSafety):
