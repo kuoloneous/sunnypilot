@@ -71,5 +71,12 @@ class TestSubaruPreglobalReversedDriverTorqueSafety(TestSubaruPreglobalSafety):
   DBC = "subaru_outback_2019_generated"
 
 
+class TestSubaruPreglobalForesterLkasButtonSafety(TestSubaruPreglobalSafety):
+  """Forester: cam ES_DashStatus is rx-whitelisted so LKAS_Button can engage MADS lateral."""
+  FLAGS = (SubaruSafetyFlags.PREGLOBAL_REVERSED_DRIVER_TORQUE |
+           SubaruSafetyFlags.PREGLOBAL_LKAS_BUTTON)
+  DBC = "subaru_forester_2017_generated"
+
+
 if __name__ == "__main__":
   unittest.main()

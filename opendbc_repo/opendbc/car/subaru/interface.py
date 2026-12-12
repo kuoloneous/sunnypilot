@@ -88,8 +88,13 @@ class CarInterface(CarInterfaceBase):
     elif candidate in (CAR.SUBARU_OUTBACK, CAR.SUBARU_LEGACY):
       ret.steerActuatorDelay = 0.1
 
-    elif candidate in (CAR.SUBARU_FORESTER_PREGLOBAL, CAR.SUBARU_OUTBACK_PREGLOBAL_2018):
-      # Outback 2018-2019 and Forester have reversed driver torque signal
+    elif candidate == CAR.SUBARU_FORESTER_PREGLOBAL:
+      # Reversed driver torque + whitelist cam ES_DashStatus so panda sees LKAS_Button for MADS
+      ret.safetyConfigs[0].safetyParam = (SubaruSafetyFlags.PREGLOBAL_REVERSED_DRIVER_TORQUE |
+                                          SubaruSafetyFlags.PREGLOBAL_LKAS_BUTTON).value
+
+    elif candidate == CAR.SUBARU_OUTBACK_PREGLOBAL_2018:
+      # Outback 2018-2019 has reversed driver torque signal
       ret.safetyConfigs[0].safetyParam = SubaruSafetyFlags.PREGLOBAL_REVERSED_DRIVER_TORQUE.value
 
     elif candidate == CAR.SUBARU_LEGACY_PREGLOBAL:
