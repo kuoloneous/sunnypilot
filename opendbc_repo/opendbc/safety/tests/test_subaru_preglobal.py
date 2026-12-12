@@ -5,6 +5,9 @@ from opendbc.car.structs import CarParams
 from opendbc.car.subaru.values import SubaruSafetyFlags
 from opendbc.sunnypilot.car.subaru.values_ext import SubaruSafetyFlagsSP
 import opendbc.safety.tests.common as common
+from opendbc.safety.tests.common import CANPackerSafety
+
+
 class TestSubaruPreglobalSafety(common.CarSafetyTest, common.DriverTorqueSteeringSafetyTest):
   SAFETY_MODEL = CarParams.SafetyModel.subaruPreglobal
 
@@ -21,6 +24,11 @@ class TestSubaruPreglobalSafety(common.CarSafetyTest, common.DriverTorqueSteerin
 
   DRIVER_TORQUE_ALLOWANCE = 75
   DRIVER_TORQUE_FACTOR = 10
+
+  def setUp(self):
+    super().setUp()
+    # Forester pre-global ES_DashStatus (0x163) carries LKAS_Button; outback DBCs do not.
+    self.packer_forester = CANPackerSafety("subaru_forester_2017_generated")
 
   def _torque_driver_msg(self, torque):
     values = {"Steer_Torque_Sensor": torque}
@@ -46,6 +54,12 @@ class TestSubaruPreglobalSafety(common.CarSafetyTest, common.DriverTorqueSteerin
   def _pcm_status_msg(self, enable):
     values = {"Cruise_Activated": enable}
     return self.packer.make_can_msg_safety("CruiseControl", 0, values)
+
+  def _lkas_button_msg(self, enabled):
+    values = {"LKAS_Button": enabled}
+    return self.packer_forester.make_can_msg_safety("ES_DashStatus", 2, values)
+
+
 class TestSubaruPreglobalReversedDriverTorqueSafety(TestSubaruPreglobalSafety):
   SAFETY_PARAM = SubaruSafetyFlags.PREGLOBAL_REVERSED_DRIVER_TORQUE
 
