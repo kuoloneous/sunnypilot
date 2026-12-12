@@ -19,9 +19,12 @@
 #define SUBARU_PG_MAIN_BUS 0U
 #define SUBARU_PG_CAM_BUS  2U
 
+// ES_DashStatus is TX'd so Forester LKAS_Button (bit 38) can be cleared on the car bus
+// while still reading the real button from the camera bus for MADS.
 #define SUBARU_PG_COMMON_TX_MSGS \
-  {MSG_SUBARU_PG_ES_Distance, SUBARU_PG_MAIN_BUS, 8, .check_relay = true}, \
-  {MSG_SUBARU_PG_ES_LKAS,     SUBARU_PG_MAIN_BUS, 8, .check_relay = true}, \
+  {MSG_SUBARU_PG_ES_Distance,   SUBARU_PG_MAIN_BUS, 8, .check_relay = true}, \
+  {MSG_SUBARU_PG_ES_LKAS,       SUBARU_PG_MAIN_BUS, 8, .check_relay = true}, \
+  {MSG_SUBARU_PG_ES_DashStatus, SUBARU_PG_MAIN_BUS, 8, .check_relay = true}, \
 
 #define SUBARU_PG_STOP_AND_GO_TX_MSGS \
   {MSG_SUBARU_PG_Throttle,    SUBARU_PG_CAM_BUS,  8, .check_relay = false}, \
@@ -32,9 +35,8 @@ static bool subaru_pg_reversed_driver_torque = false;
 static void subaru_preglobal_rx_hook(const CANPacket_t *msg) {
   if (msg->bus == SUBARU_PG_MAIN_BUS) {
     if (msg->addr == MSG_SUBARU_PG_Steering_Torque) {
-      int torque_driver_new;
-      torque_driver_new = (msg->data[3] >> 5) + (msg->data[4] << 3);
-      torque_driver_new = to_signed(torque_driver_new, 11);
+      // Steer_Torque_Sensor: bits 29-39 (11-bit signed). GET_BYTES is little-endian.
+      int torque_driver_new = to_signed(GET_BYTES(msg, 3, 2) >> 5, 11);
       torque_driver_new = subaru_pg_reversed_driver_torque ? -torque_driver_new : torque_driver_new;
       update_sample(&torque_driver, torque_driver_new);
     }
@@ -48,7 +50,7 @@ static void subaru_preglobal_rx_hook(const CANPacket_t *msg) {
 
     // update vehicle moving with any non-zero wheel speed
     if (msg->addr == MSG_SUBARU_PG_Wheel_Speeds) {
-      vehicle_moving = ((GET_BYTES(msg, 0, 4) >> 12) != 0U) || (GET_BYTES(msg, 4, 4) != 0U);
+      vehicle_moving = (GET_BYTES(msg, 0, 4) | GET_BYTES(msg, 4, 4)) != 0U;
     }
 
     if (msg->addr == MSG_SUBARU_PG_Brake_Pedal) {
@@ -84,7 +86,7 @@ static bool subaru_preglobal_tx_hook(const CANPacket_t *msg) {
     int desired_torque = ((GET_BYTES(msg, 0, 4) >> 8) & 0x1FFFU);
     desired_torque = -1 * to_signed(desired_torque, 13);
 
-    bool steer_req = (msg->data[3] >> 0) & 1U;
+    bool steer_req = GET_BIT(msg, 24U);  // LKAS_Active
 
     if (steer_torque_cmd_checks(desired_torque, steer_req, SUBARU_PG_STEERING_LIMITS)) {
       tx = false;

@@ -11,9 +11,9 @@ from opendbc.safety.tests.common import CANPackerSafety
 class TestSubaruPreglobalSafety(common.CarSafetyTest, common.DriverTorqueSteeringSafetyTest):
   FLAGS = 0
   DBC = "subaru_outback_2015_generated"
-  TX_MSGS = [[0x161, 0], [0x164, 0]]
-  RELAY_MALFUNCTION_ADDRS = {0: (0x164, 0x161)}
-  FWD_BLACKLISTED_ADDRS = {2: [0x161, 0x164]}
+  TX_MSGS = [[0x161, 0], [0x164, 0], [0x163, 0]]
+  RELAY_MALFUNCTION_ADDRS = {0: (0x164, 0x161, 0x163)}
+  FWD_BLACKLISTED_ADDRS = {2: [0x161, 0x164, 0x163]}
 
   MAX_RATE_UP = 50
   MAX_RATE_DOWN = 70

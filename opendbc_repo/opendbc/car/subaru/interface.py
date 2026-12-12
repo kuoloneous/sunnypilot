@@ -1,14 +1,27 @@
 from opendbc.car import get_safety_config, structs, uds
+from opendbc.car.can_definitions import CanData
 from opendbc.car.disable_ecu import disable_ecu
 from opendbc.car.interfaces import CarInterfaceBase
 from opendbc.car.subaru.carcontroller import CarController
 from opendbc.car.subaru.carstate import CarState
-from opendbc.car.subaru.values import CAR, GLOBAL_ES_ADDR, SubaruFlags, SubaruSafetyFlags
+from opendbc.car.subaru.values import CAR, GLOBAL_ES_ADDR, CanBus, SubaruFlags, SubaruSafetyFlags
+
+# Forester pre-global ES_DashStatus on cam bus; Outback/Legacy use 0x166 instead.
+_PREGLOBAL_FORESTER_ES_DASHSTATUS = 0x163
 
 
 class CarInterface(CarInterfaceBase):
   CarState = CarState
   CarController = CarController
+
+  def update(self, can_packets: list[tuple[int, list[CanData]]]) -> tuple[structs.CarState, structs.CarStateSP]:
+    # Preserve raw Forester ES_DashStatus bytes before parse so TX can clear only LKAS_Button.
+    if self.CP.flags & SubaruFlags.PREGLOBAL:
+      for _, frames in can_packets:
+        for address, dat, src in frames:
+          if address == _PREGLOBAL_FORESTER_ES_DASHSTATUS and src == CanBus.camera and len(dat) == 8:
+            self.CS.es_dashstatus_raw = bytes(dat)
+    return super().update(can_packets)
 
   @staticmethod
   def _get_params(ret: structs.CarParams, candidate: CAR, fingerprint, car_fw, alpha_long, is_release, docs) -> structs.CarParams:
