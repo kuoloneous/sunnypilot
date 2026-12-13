@@ -1,2 +1,2 @@
 extern const uint8_t gitversion[19];
-const uint8_t gitversion[19] = "DEV-bfdfd3cc-DEBUG";
+const uint8_t gitversion[19] = "DEV-1c585157-DEBUG";
