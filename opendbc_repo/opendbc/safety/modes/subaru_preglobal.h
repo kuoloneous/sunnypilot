@@ -32,6 +32,12 @@
 
 static bool subaru_pg_reversed_driver_torque = false;
 
+// Forester LKAS_Button is a latch (each click toggles bit 38 and it stays). Panda MADS
+// engages on a rising edge of mads_button_press, so pulse PRESSED for one frame on
+// either edge. Level-tracking only engaged on 0→1, which is the second click.
+static bool subaru_pg_lkas_button_valid = false;
+static bool subaru_pg_lkas_button_last = false;
+
 static void subaru_preglobal_rx_hook(const CANPacket_t *msg) {
   if (msg->bus == SUBARU_PG_MAIN_BUS) {
     if (msg->addr == MSG_SUBARU_PG_Steering_Torque) {
@@ -62,9 +68,17 @@ static void subaru_preglobal_rx_hook(const CANPacket_t *msg) {
     }
   }
 
-  // Forester pre-global LKAS button: ES_DashStatus (0x163) bit 38 on camera bus
+  // Forester pre-global LKAS button: ES_DashStatus (0x163) bit 38 on camera bus.
+  // Only reached when the message is rx-whitelisted (PREGLOBAL_LKAS_BUTTON).
   if ((msg->bus == SUBARU_PG_CAM_BUS) && (msg->addr == MSG_SUBARU_PG_ES_DashStatus)) {
-    mads_button_press = GET_BIT(msg, 38U) ? MADS_BUTTON_PRESSED : MADS_BUTTON_NOT_PRESSED;
+    const bool cur = GET_BIT(msg, 38U);
+    if (subaru_pg_lkas_button_valid && (cur != subaru_pg_lkas_button_last)) {
+      mads_button_press = MADS_BUTTON_PRESSED;
+    } else {
+      mads_button_press = MADS_BUTTON_NOT_PRESSED;
+    }
+    subaru_pg_lkas_button_last = cur;
+    subaru_pg_lkas_button_valid = true;
   }
 }
 
@@ -127,6 +141,8 @@ static safety_config subaru_preglobal_init(uint16_t param) {
   };
 
   subaru_common_init();
+  subaru_pg_lkas_button_valid = false;
+  subaru_pg_lkas_button_last = false;
 
   const uint16_t SUBARU_PG_PARAM_REVERSED_DRIVER_TORQUE = 4;
   const uint16_t SUBARU_PG_PARAM_LKAS_BUTTON = 8;

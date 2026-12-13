@@ -77,6 +77,20 @@ class TestSubaruPreglobalForesterLkasButtonSafety(TestSubaruPreglobalSafety):
            SubaruSafetyFlags.PREGLOBAL_LKAS_BUTTON)
   DBC = "subaru_forester_2017_generated"
 
+  def test_lkas_button_either_edge_engages_lateral(self):
+    # Stock button toggles a latch. Both 0→1 and 1→0 must request lateral,
+    # after a seed frame that must not itself engage.
+    for start, end in ((0, 1), (1, 0)):
+      with self.subTest(start=start, end=end):
+        self.safety.set_safety_hooks(CarParams.SafetyModel.subaruPreglobal, self.FLAGS)
+        self.safety.init_tests()
+        self.safety.set_mads_params(True, False, False)
+        self.safety.set_controls_allowed_lateral(False)
+        self._rx(self._lkas_button_msg(start))
+        self.assertFalse(self.safety.get_controls_allowed_lateral())
+        self._rx(self._lkas_button_msg(end))
+        self.assertTrue(self.safety.get_controls_allowed_lateral())
+
 
 if __name__ == "__main__":
   unittest.main()
