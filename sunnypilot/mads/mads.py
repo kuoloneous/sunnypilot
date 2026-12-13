@@ -105,6 +105,19 @@ class ModularAssistiveDrivingSystem:
     self.events.remove(old_event)
     self.events_sp.add(new_event)
 
+  def _ignition_on(self) -> bool:
+    """False when the car is powering down — panda clears lateral before MADS state catches up."""
+    sm = self.selfdrive.sm
+    if sm.seen['deviceState'] and not sm['deviceState'].started:
+      return False
+    if sm.seen['pandaStates']:
+      return any(
+        (ps.ignitionLine or ps.ignitionCan)
+        for ps in sm['pandaStates']
+        if ps.safetyModel not in IGNORED_SAFETY_MODES
+      )
+    return True
+
   def data_sample(self):
     # When the safety and selfdrived do not agree on controls_allowed_lateral
     # we want to disengage sunnypilot. However the status from the panda goes through
@@ -112,7 +125,9 @@ class ModularAssistiveDrivingSystem:
     # pandaStates is 10Hz while this runs at 100Hz — allow ~2 pandaState periods (~20
     # ticks) so engage does not false-trigger before the health packet catches up.
     # Still far under the ~2s window that let Subaru EPS fault on rejected LKAS TX.
-    if not self.active or self.selfdrive.enabled:
+    # Skip while ignition is off: ACC/CAN drop clears panda lat first and would otherwise
+    # fire controlsMismatchLateral → TAKE CONTROL on key-off with MADS still enabled.
+    if not self.active or self.selfdrive.enabled or not self._ignition_on():
       self.lateral_mismatch_counter = 0
     elif any(not ps.controlsAllowedLateral for ps in self.selfdrive.sm['pandaStates']
              if ps.safetyModel not in IGNORED_SAFETY_MODES):
@@ -187,7 +202,11 @@ class ModularAssistiveDrivingSystem:
     if not CS.cruiseState.available and not self.no_main_cruise:
       self.events.remove(EventName.buttonEnable)
       if self.selfdrive.CS_prev.cruiseState.available:
-        self.events_sp.add(EventNameSP.lkasDisable)
+        # Key-off / Eyesight power-down: silent so we don't chime + race mismatch alerts
+        if self._ignition_on():
+          self.events_sp.add(EventNameSP.lkasDisable)
+        else:
+          self.events_sp.add(EventNameSP.silentLkasDisable)
 
     if self.steering_mode_on_brake == MadsSteeringModeOnBrake.DISENGAGE:
       if self.pedal_pressed_non_gas_pressed(CS):
@@ -203,8 +222,16 @@ class ModularAssistiveDrivingSystem:
       if self.state_machine.state == State.paused:
         self.events_sp.add(EventNameSP.silentLkasEnable)
 
+    # Intentional exits (main/cruise/key-off) already queued a disable — don't escalate
+    # those into TAKE CONTROL IMMEDIATELY via mismatch.
     if self.lateral_mismatch_counter >= 20:
-      self.events_sp.add(EventNameSP.controlsMismatchLateral)
+      exiting = (
+        self.events_sp.contains(EventNameSP.lkasDisable) or
+        self.events_sp.contains(EventNameSP.silentLkasDisable) or
+        (not self.no_main_cruise and not CS.cruiseState.available)
+      )
+      if not exiting and self._ignition_on():
+        self.events_sp.add(EventNameSP.controlsMismatchLateral)
 
     self.events.remove(EventName.pcmDisable)
     self.events.remove(EventName.buttonCancel)
