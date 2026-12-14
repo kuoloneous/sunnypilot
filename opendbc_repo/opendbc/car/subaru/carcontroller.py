@@ -96,8 +96,8 @@ class CarController(CarControllerBase, SnGCarController):
 
         can_sends.append(subarucan.create_preglobal_es_distance(self.packer, cruise_button, CS.es_distance_msg))
 
-        # Forester only: replace cam ES_DashStatus (0x163) with LKAS_Button cleared.
-        # Other pre-global platforms use a different ES_DashStatus address and are unchanged.
+        # Forester only: replace cam ES_DashStatus (0x163) with LKAS_Button and
+        # Keep_Hands_On_Wheel cleared. Other pre-global platforms are unchanged.
         if "LKAS_Button" in CS.es_dashstatus_msg and len(CS.es_dashstatus_raw) == 8:
           can_sends.append(subarucan.create_preglobal_es_dashstatus(CS.es_dashstatus_raw))
 
