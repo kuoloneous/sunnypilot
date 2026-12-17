@@ -4,7 +4,7 @@ from opendbc.car import Bus, make_tester_present_msg
 from opendbc.car.lateral import apply_driver_steer_torque_limits, common_fault_avoidance
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.subaru import subarucan
-from opendbc.car.subaru.values import DBC, GLOBAL_ES_ADDR, CanBus, CarControllerParams, SubaruFlags
+from opendbc.car.subaru.values import CAR, DBC, GLOBAL_ES_ADDR, CanBus, CarControllerParams, SubaruFlags
 
 from opendbc.sunnypilot.car.subaru.stop_and_go import SnGCarController
 
@@ -12,6 +12,7 @@ from opendbc.sunnypilot.car.subaru.stop_and_go import SnGCarController
 # involves the total steering angle change rather than rate, but these limits work well for now
 MAX_STEER_RATE = 25  # deg/s
 MAX_STEER_RATE_FRAMES = 7  # tx control frames needed before torque can be cut
+CANCEL_HOLDOFF_FRAMES = 15  # 150 ms. Don't cancel cruise right after the driver engages it
 
 
 class CarController(CarControllerBase, SnGCarController):
@@ -21,6 +22,8 @@ class CarController(CarControllerBase, SnGCarController):
     self.apply_torque_last = 0
 
     self.cruise_button_prev = 0
+    self.cruise_enabled_prev = False
+    self.cruise_enabled_frame = -CANCEL_HOLDOFF_FRAMES
     self.steer_rate_counter = 0
 
     self.p = CarControllerParams(CP)
@@ -30,6 +33,10 @@ class CarController(CarControllerBase, SnGCarController):
     actuators = CC.actuators
     hud_control = CC.hudControl
     pcm_cancel_cmd = CC.cruiseControl.cancel
+
+    if CS.out.cruiseState.enabled and not self.cruise_enabled_prev:
+      self.cruise_enabled_frame = self.frame
+    self.cruise_enabled_prev = CS.out.cruiseState.enabled
 
     can_sends = []
 
@@ -79,7 +86,15 @@ class CarController(CarControllerBase, SnGCarController):
     # *** alerts and pcm cancel ***
     if self.CP.flags & SubaruFlags.PREGLOBAL:
       if self.frame % 5 == 0:
+        forester = self.CP.carFingerprint == CAR.SUBARU_FORESTER_PREGLOBAL
+
+        # Forester: after SET/RES engages cruise, openpilot takes a few cycles to enable.
+        # Cancelling in that gap would undo the driver's engage, so give it time.
+        if forester and (self.frame - self.cruise_enabled_frame) < CANCEL_HOLDOFF_FRAMES:
+          pcm_cancel_cmd = False
+
         # 1 = main, 2 = set shallow, 3 = set deep, 4 = resume shallow, 5 = resume deep
+        mocked = True
         # disengage ACC when OP is disengaged
         if pcm_cancel_cmd:
           cruise_button = 1
@@ -88,17 +103,43 @@ class CarController(CarControllerBase, SnGCarController):
           cruise_button = 1
         else:
           cruise_button = CS.cruise_button
+          mocked = False
 
-        # unstick previous mocked button press
-        if cruise_button == 1 and self.cruise_button_prev == 1:
+        # unstick previous mocked button press. A repeated main press would read as a hold and
+        # clear the set speed. Forester passes the driver's own presses through unchanged, so
+        # holding main still works like stock.
+        unstick = mocked or not forester
+        if unstick and cruise_button == 1 and self.cruise_button_prev == 1:
           cruise_button = 0
-        self.cruise_button_prev = cruise_button
+        self.cruise_button_prev = cruise_button if unstick else 0
 
-        can_sends.append(subarucan.create_preglobal_es_distance(self.packer, cruise_button, CS.es_distance_msg))
+        if self.CP.openpilotLongitudinalControl:
+          if CC.longActive and not CS.out.gasPressed:
+            cruise_throttle = int(np.interp(actuators.accel, CarControllerParams.PG_THROTTLE_LOOKUP_BP, CarControllerParams.PG_THROTTLE_LOOKUP_V))
+            cruise_brake = int(np.interp(actuators.accel, CarControllerParams.PG_BRAKE_LOOKUP_BP, CarControllerParams.PG_BRAKE_LOOKUP_V))
+            cruise_throttle = int(np.clip(cruise_throttle, CarControllerParams.PG_THROTTLE_INACTIVE, CarControllerParams.PG_THROTTLE_MAX))
+            cruise_brake = int(np.clip(cruise_brake, 0, CarControllerParams.PG_BRAKE_MAX))
+            if cruise_brake > 0:
+              cruise_throttle = CarControllerParams.PG_THROTTLE_INACTIVE
+          else:
+            # 808 is what EyeSight holds with cruise off. Gas override keeps the driver's pedal.
+            cruise_throttle = CarControllerParams.PG_THROTTLE_INACTIVE
+            cruise_brake = 0
+          cruise_rpm = int(np.clip(CS.es_status_msg.get("Cruise_RPM", 0), 0, 4000))
+
+          can_sends.append(subarucan.create_preglobal_es_distance(self.packer, cruise_button, CS.es_distance_msg,
+                                                                  cruise_throttle, cruise_brake > 0))
+          # Only force Cruise_Activated while the car itself still has cruise on and the brake is
+          # not pressed. Once either ends, mirror EyeSight so we never claim an ended cruise state.
+          force_active = bool(CC.longActive and CS.out.cruiseState.enabled and not CS.out.brakePressed)
+          can_sends.append(subarucan.create_preglobal_es_brake(self.packer, CS.es_brake_msg, force_active, cruise_brake))
+          can_sends.append(subarucan.create_preglobal_es_status(self.packer, CS.es_status_msg, force_active, cruise_rpm))
+        else:
+          can_sends.append(subarucan.create_preglobal_es_distance(self.packer, cruise_button, CS.es_distance_msg))
 
         # Forester only: replace cam ES_DashStatus (0x163) with LKAS_Button and
         # Keep_Hands_On_Wheel cleared. Other pre-global platforms are unchanged.
-        if "LKAS_Button" in CS.es_dashstatus_msg and len(CS.es_dashstatus_raw) == 8:
+        if self.CP.carFingerprint == CAR.SUBARU_FORESTER_PREGLOBAL and len(CS.es_dashstatus_raw) == 8:
           can_sends.append(subarucan.create_preglobal_es_dashstatus(CS.es_dashstatus_raw))
 
     else:

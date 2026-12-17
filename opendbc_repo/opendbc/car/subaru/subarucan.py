@@ -299,7 +299,7 @@ def create_preglobal_steering_control(packer, frame, apply_torque, steer_req):
   return packer.make_can_msg("ES_LKAS", CanBus.main, values)
 
 
-def create_preglobal_es_distance(packer, cruise_button, es_distance_msg):
+def create_preglobal_es_distance(packer, cruise_button, es_distance_msg, cruise_throttle=None, brake_active=None):
   values = {s: es_distance_msg[s] for s in [
     "Cruise_Throttle",
     "Signal1",
@@ -321,9 +321,51 @@ def create_preglobal_es_distance(packer, cruise_button, es_distance_msg):
   ]}
 
   values["Cruise_Button"] = cruise_button
+  if cruise_throttle is not None:
+    values["Cruise_Throttle"] = int(cruise_throttle)
+    values["Cruise_Brake_Active"] = int(bool(brake_active))
+    values["Cruise_Fault"] = 0
   values["Checksum"] = subaru_preglobal_checksum(packer, values, "ES_Distance")
 
   return packer.make_can_msg("ES_Distance", CanBus.main, values)
+
+
+def create_preglobal_es_brake(packer, es_brake_msg, active, brake_value):
+  values = {s: es_brake_msg[s] for s in [
+    "Brake_Pressure",
+    "Cruise_Brake_Lights",
+    "Cruise_Fault",
+    "Cruise_Brake_Active",
+    "Cruise_Activated",
+    "SET_1",
+    "COUNTER",
+  ]}
+
+  values["Brake_Pressure"] = int(brake_value)
+  values["Cruise_Brake_Active"] = int(brake_value > 0)
+  values["Cruise_Brake_Lights"] = int(brake_value >= 70)  # matches EyeSight on 99% of logged frames
+  # Until openpilot is driving, keep EyeSight's own flag so the car's cruise state still engages.
+  values["Cruise_Activated"] = int(active or values["Cruise_Activated"])
+  values["Cruise_Fault"] = 0
+  values["Checksum"] = subaru_preglobal_checksum(packer, values, "ES_Brake")
+
+  return packer.make_can_msg("ES_Brake", CanBus.main, values)
+
+
+def create_preglobal_es_status(packer, es_status_msg, active, cruise_rpm):
+  values = {s: es_status_msg[s] for s in [
+    "Brake",
+    "Cruise_Activated",
+    "Cruise_RPM",
+    "COUNTER",
+  ]}
+
+  values["Cruise_RPM"] = int(cruise_rpm)
+  values["Cruise_Activated"] = int(active or values["Cruise_Activated"])
+  # Checksum is byte 4 on this message, not the last byte.
+  values["Checksum"] = subaru_preglobal_checksum(packer, values, "ES_Status", checksum_byte=4)
+
+  return packer.make_can_msg("ES_Status", CanBus.main, values)
 
 
 def create_preglobal_es_dashstatus(es_dashstatus_raw: bytes):

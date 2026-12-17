@@ -21,8 +21,8 @@ class TestSubaruPreglobalSafety(common.CarSafetyTest, common.DriverTorqueSteerin
 
   MAX_RT_DELTA = 940
 
-  DRIVER_TORQUE_ALLOWANCE = 60
-  DRIVER_TORQUE_FACTOR = 50
+  DRIVER_TORQUE_ALLOWANCE = 75
+  DRIVER_TORQUE_FACTOR = 10
 
   def setUp(self):
     self.packer = CANPackerSafety(self.DBC)
@@ -62,8 +62,8 @@ class TestSubaruPreglobalSafety(common.CarSafetyTest, common.DriverTorqueSteerin
     return self.packer.make_can_msg_safety("CruiseControl", 0, values)
 
   def _lkas_button_msg(self, enabled):
-    values = {"LKAS_Button": enabled}
-    return self.packer_forester.make_can_msg_safety("ES_DashStatus", 2, values)
+    # Only the Forester config rx-whitelists ES_DashStatus, so other pre-global cars have no MADS button.
+    raise NotImplementedError
 
 
 class TestSubaruPreglobalReversedDriverTorqueSafety(TestSubaruPreglobalSafety):
@@ -76,6 +76,25 @@ class TestSubaruPreglobalForesterLkasButtonSafety(TestSubaruPreglobalSafety):
   FLAGS = (SubaruSafetyFlags.PREGLOBAL_REVERSED_DRIVER_TORQUE |
            SubaruSafetyFlags.PREGLOBAL_LKAS_BUTTON)
   DBC = "subaru_forester_2017_generated"
+
+  def _lkas_button_msg(self, enabled):
+    values = {"LKAS_Button": enabled}
+    return self.packer_forester.make_can_msg_safety("ES_DashStatus", 2, values)
+
+  def test_engage_with_brake_pressed(self):
+    # The generic test sends one button frame. The Forester button is a latch whose first
+    # frame only seeds the state, so seed with a frame first.
+    for enable_mads in (True, False):
+      for pause_lateral_on_brake in (True, False):
+        with self.subTest(enable_mads=enable_mads, pause_lateral_on_brake=pause_lateral_on_brake):
+          self.safety.set_safety_hooks(CarParams.SafetyModel.subaruPreglobal, self.FLAGS)
+          self.safety.init_tests()
+          self.safety.set_mads_params(enable_mads, False, pause_lateral_on_brake)
+          self._rx(self._lkas_button_msg(False))
+          self._rx(self._user_brake_msg(True))
+          self._rx(self._lkas_button_msg(True))
+          self._rx(self._speed_msg(0))
+          self.assertEqual(enable_mads and not pause_lateral_on_brake, self.safety.get_controls_allowed_lateral())
 
   def test_lkas_button_either_edge_engages_lateral(self):
     # Stock button toggles a latch. Both 0→1 and 1→0 must request lateral,
@@ -90,6 +109,65 @@ class TestSubaruPreglobalForesterLkasButtonSafety(TestSubaruPreglobalSafety):
         self.assertFalse(self.safety.get_controls_allowed_lateral())
         self._rx(self._lkas_button_msg(end))
         self.assertTrue(self.safety.get_controls_allowed_lateral())
+
+
+class TestSubaruPreglobalForesterLongSafety(TestSubaruPreglobalForesterLkasButtonSafety, common.LongitudinalGasBrakeSafetyTest):
+  FLAGS = (SubaruSafetyFlags.PREGLOBAL_REVERSED_DRIVER_TORQUE |
+           SubaruSafetyFlags.PREGLOBAL_LKAS_BUTTON |
+           SubaruSafetyFlags.LONG)
+  TX_MSGS = [[0x161, 0], [0x164, 0], [0x163, 0], [0x160, 0], [0x162, 0]]
+  RELAY_MALFUNCTION_ADDRS = {0: (0x164, 0x161, 0x163, 0x160, 0x162)}
+  FWD_BLACKLISTED_ADDRS = {2: [0x161, 0x164, 0x163, 0x160, 0x162]}
+
+  MIN_GAS = 808
+  MAX_GAS = 4000
+  INACTIVE_GAS = 808
+  MIN_POSSIBLE_GAS = 0
+  MAX_POSSIBLE_GAS = 4096
+  MAX_BRAKE = 500
+  MAX_POSSIBLE_BRAKE = 65536
+
+  def _send_gas_msg(self, gas):
+    values = {"Cruise_Throttle": gas}
+    return self.packer.make_can_msg_safety("ES_Distance", 0, values)
+
+  def _send_brake_msg(self, brake):
+    values = {"Brake_Pressure": brake}
+    return self.packer.make_can_msg_safety("ES_Brake", 0, values)
+
+  def test_cruise_rpm_limit(self):
+    for rpm, allowed in ((0, True), (2000, True), (4000, True), (4001, False)):
+      values = {"Cruise_RPM": rpm}
+      msg = self.packer.make_can_msg_safety("ES_Status", 0, values)
+      self.assertEqual(allowed, self._tx(msg), rpm)
+
+  def _pedal_spoof_msgs(self):
+    return (self.packer.make_can_msg_safety("Throttle", 2, {"Throttle_Pedal": 5}),
+            self.packer.make_can_msg_safety("Brake_Pedal", 2, {"Brake_Pedal": 1}))
+
+  def test_long_without_stop_and_go_blocks_pedal_spoof(self):
+    for msg in self._pedal_spoof_msgs():
+      self.assertFalse(self._tx(msg))
+
+  def test_long_messages_not_allowed_on_camera_bus(self):
+    for addr in (0x160, 0x161, 0x162):
+      self.assertFalse(self._tx(libsafety_py.make_CANPacket(addr, 2, bytes(8))), hex(addr))
+
+
+class TestSubaruPreglobalForesterLongStopAndGoSafety(TestSubaruPreglobalForesterLongSafety):
+  """Long together with the stop-and-go pedal spoof config (current_safety_param_sp == 1)."""
+  TX_MSGS = TestSubaruPreglobalForesterLongSafety.TX_MSGS + [[0x140, 2], [0xD1, 2]]
+
+  def setUp(self):
+    super().setUp()
+    self.safety.set_current_safety_param_sp(1)
+    self.safety.set_safety_hooks(CarParams.SafetyModel.subaruPreglobal, self.FLAGS)
+    self.safety.init_tests()
+
+  def test_long_without_stop_and_go_blocks_pedal_spoof(self):
+    # stop-and-go is on for this class, so the spoof is allowed instead
+    for msg in self._pedal_spoof_msgs():
+      self.assertTrue(self._tx(msg))
 
 
 if __name__ == "__main__":

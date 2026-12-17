@@ -1,0 +1,133 @@
+from collections import defaultdict
+from unittest.mock import patch
+
+from opendbc.car import structs
+from opendbc.car.car_helpers import interfaces
+from opendbc.car.subaru.carcontroller import CANCEL_HOLDOFF_FRAMES
+from opendbc.car.subaru.values import CAR
+
+MAIN = 1
+SET_SHALLOW = 2
+
+
+def make_ci(car, alpha_long=False):
+  CarInterface = interfaces[car]
+  CP = CarInterface.get_params(car, {0: {}}, [], alpha_long=alpha_long, is_release=False, docs=False)
+  CP_SP = CarInterface.get_params_sp(CP, car, {0: {}}, [], alpha_long=alpha_long, is_release_sp=False, docs=False)
+  return CarInterface(CP, CP_SP)
+
+
+def run_frames(ci, frames, cruise_enabled=True, cancel=False, driver_button=0, available=True):
+  """Run the controller for `frames` frames, return the Cruise_Button sent at each 20 Hz slot."""
+  sent = []
+
+  def fake_es_distance(packer, cruise_button, *args, **kwargs):
+    sent.append(cruise_button)
+    return (0, b"", 0)
+
+  ci.CS.out = structs.CarState()
+  ci.CS.out.cruiseState.enabled = cruise_enabled
+  ci.CS.out.cruiseState.available = available
+  ci.CS.ready = True
+  ci.CS.cruise_button = driver_button
+  ci.CS.es_distance_msg = defaultdict(int)
+
+  CC = structs.CarControl()
+  CC.cruiseControl.cancel = cancel
+  CC_SP = structs.CarControlSP()
+  CC = CC.as_reader()
+  with patch("opendbc.car.subaru.carcontroller.subarucan.create_preglobal_es_distance", fake_es_distance):
+    for _ in range(frames):
+      ci.apply(CC, CC_SP, 0)
+  return sent
+
+
+def forced_flag(long_active, cruise_enabled, brake_pressed):
+  """Return the `active` argument passed to ES_Brake / ES_Status for one 20 Hz slot."""
+  ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL, alpha_long=True)
+  seen = {}
+
+  def fake(name):
+    def f(packer, msg, active, *args, **kwargs):
+      seen[name] = active
+      return (0, b"", 0)
+    return f
+
+  ci.CS.out = structs.CarState()
+  ci.CS.out.cruiseState.enabled = cruise_enabled
+  ci.CS.out.cruiseState.available = True
+  ci.CS.out.brakePressed = brake_pressed
+  ci.CS.ready = True
+  ci.CS.cruise_button = 0
+  ci.CS.es_distance_msg = defaultdict(int)
+  ci.CS.es_brake_msg = defaultdict(int)
+  ci.CS.es_status_msg = defaultdict(int)
+
+  CC = structs.CarControl()
+  CC.longActive = long_active
+  CC = CC.as_reader()
+  base = "opendbc.car.subaru.carcontroller.subarucan."
+  with patch(base + "create_preglobal_es_distance", lambda *a, **k: (0, b"", 0)), \
+       patch(base + "create_preglobal_es_brake", fake("brake")), \
+       patch(base + "create_preglobal_es_status", fake("status")):
+    for _ in range(10):
+      ci.apply(CC, structs.CarControlSP(), 0)
+  assert seen["brake"] == seen["status"]
+  return seen["brake"]
+
+
+class TestSubaruPreglobalForcedCruiseFlag:
+  def test_forced_while_long_active_and_cruise_on(self):
+    assert forced_flag(long_active=True, cruise_enabled=True, brake_pressed=False)
+
+  def test_not_forced_when_long_inactive(self):
+    assert not forced_flag(long_active=False, cruise_enabled=True, brake_pressed=False)
+
+  def test_not_forced_after_car_cruise_drops(self):
+    assert not forced_flag(long_active=True, cruise_enabled=False, brake_pressed=False)
+
+  def test_not_forced_while_braking(self):
+    assert not forced_flag(long_active=True, cruise_enabled=True, brake_pressed=True)
+
+
+class TestSubaruPreglobalCruise:
+  def test_cancel_held_off_right_after_engage(self):
+    # Driver just pressed SET/RES: cruise is on but openpilot has not enabled yet, so
+    # controlsd asks for a cancel. It must not be sent inside the holdoff.
+    ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL)
+    sent = run_frames(ci, CANCEL_HOLDOFF_FRAMES - 5, cancel=True)
+    assert MAIN not in sent
+
+  def test_cancel_sent_after_holdoff(self):
+    ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL)
+    sent = run_frames(ci, CANCEL_HOLDOFF_FRAMES + 10, cancel=True)
+    assert MAIN in sent
+
+  def test_cancel_when_cruise_not_just_engaged(self):
+    # Cruise rises, openpilot does not enable, cancel eventually goes out once.
+    ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL)
+    run_frames(ci, 3, cruise_enabled=False)
+    sent = run_frames(ci, 60, cancel=True)
+    assert sent.count(MAIN) >= 1
+
+  def test_driver_main_hold_passes_through_on_forester(self):
+    ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL)
+    sent = run_frames(ci, 40, cruise_enabled=False, driver_button=MAIN)
+    assert sent and all(b == MAIN for b in sent)
+
+  def test_mocked_cancel_is_still_unstuck(self):
+    # Our own cancel must not become a hold, or the car clears the set speed.
+    ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL)
+    run_frames(ci, CANCEL_HOLDOFF_FRAMES, cancel=True)
+    sent = run_frames(ci, 60, cancel=True)
+    assert MAIN in sent
+    assert not any(a == MAIN and b == MAIN for a, b in zip(sent, sent[1:], strict=False))
+
+  def test_other_preglobal_platforms_unchanged(self):
+    # Outback / Legacy keep the old behaviour: no cancel holdoff, repeated presses unstuck.
+    ci = make_ci(CAR.SUBARU_OUTBACK_PREGLOBAL)
+    sent = run_frames(ci, 3, cancel=True)
+    assert sent[0] == MAIN
+    ci = make_ci(CAR.SUBARU_OUTBACK_PREGLOBAL)
+    sent = run_frames(ci, 60, cruise_enabled=False, driver_button=MAIN)
+    assert not any(a == MAIN and b == MAIN for a, b in zip(sent, sent[1:], strict=False))

@@ -28,6 +28,13 @@ class CarControllerParams:
     else:
       self.STEER_MAX = 2047
 
+    if CP.carFingerprint == CAR.SUBARU_FORESTER_PREGLOBAL:
+      # Pre-global panda uses 75 / 10 on every fork. With 60 / 50, the torque sensor reading
+      # from openpilot's own push at the start of a turn cut torque to zero. Must stay at or
+      # above the panda's cap: opendbc/safety/modes/subaru_preglobal.h
+      self.STEER_DRIVER_ALLOWANCE = 75
+      self.STEER_DRIVER_MULTIPLIER = 10
+
   THROTTLE_MIN = 808
   THROTTLE_MAX = 3400
 
@@ -50,6 +57,18 @@ class CarControllerParams:
 
   BRAKE_LOOKUP_BP = [-3.5, 0]
   BRAKE_LOOKUP_V = [BRAKE_MAX, BRAKE_MIN]
+
+  # Pre-global Forester EyeSight, from a stock ACC drive. 808 is no power.
+  # About 2500 holds speed, about 4000 is a strong accel. Brake stays 0 until
+  # the slowdown is past a throttle cut, then about 130 at -1 m/s^2 and 280 at -2.
+  PG_THROTTLE_INACTIVE = 808
+  PG_THROTTLE_MAX = 4000
+  PG_BRAKE_MAX = 450
+  # Below zero accel the throttle ramps down to 808, as EyeSight does before it starts braking.
+  PG_THROTTLE_LOOKUP_BP = [-0.5, 0, 2]
+  PG_THROTTLE_LOOKUP_V = [PG_THROTTLE_INACTIVE, 2500, PG_THROTTLE_MAX]
+  PG_BRAKE_LOOKUP_BP = [-3.5, -2.5, -2.0, -1.0, -0.4, 0]
+  PG_BRAKE_LOOKUP_V = [PG_BRAKE_MAX, 360, 280, 130, 0, 0]
 
 
 class SubaruSafetyFlags(IntFlag):

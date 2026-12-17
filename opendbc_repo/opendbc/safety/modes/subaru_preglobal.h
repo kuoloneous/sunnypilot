@@ -11,6 +11,8 @@
 #define MSG_SUBARU_PG_Throttle              0x140U
 #define MSG_SUBARU_PG_Wheel_Speeds          0xD4U
 #define MSG_SUBARU_PG_Brake_Pedal           0xD1U
+#define MSG_SUBARU_PG_ES_Brake              0x160U
+#define MSG_SUBARU_PG_ES_Status             0x162U
 #define MSG_SUBARU_PG_ES_DashStatus         0x163U
 #define MSG_SUBARU_PG_ES_LKAS               0x164U
 #define MSG_SUBARU_PG_ES_Distance           0x161U
@@ -30,6 +32,11 @@
   {MSG_SUBARU_PG_Throttle,    SUBARU_PG_CAM_BUS,  8, .check_relay = false}, \
   {MSG_SUBARU_PG_Brake_Pedal, SUBARU_PG_CAM_BUS,  4, .check_relay = false}, \
 
+// Forester longitudinal. Stock camera copies of these are blocked while openpilot sends them.
+#define SUBARU_PG_LONG_TX_MSGS \
+  {MSG_SUBARU_PG_ES_Brake,    SUBARU_PG_MAIN_BUS, 8, .check_relay = true}, \
+  {MSG_SUBARU_PG_ES_Status,   SUBARU_PG_MAIN_BUS, 8, .check_relay = true}, \
+
 static bool subaru_pg_reversed_driver_torque = false;
 
 // Forester LKAS_Button is a latch (each click toggles bit 38 and it stays). Panda MADS
@@ -37,6 +44,7 @@ static bool subaru_pg_reversed_driver_torque = false;
 // either edge. Level-tracking only engaged on 0→1, which is the second click.
 static bool subaru_pg_lkas_button_valid = false;
 static bool subaru_pg_lkas_button_last = false;
+static bool subaru_pg_longitudinal = false;
 
 static void subaru_preglobal_rx_hook(const CANPacket_t *msg) {
   if (msg->bus == SUBARU_PG_MAIN_BUS) {
@@ -83,15 +91,16 @@ static void subaru_preglobal_rx_hook(const CANPacket_t *msg) {
 }
 
 static bool subaru_preglobal_tx_hook(const CANPacket_t *msg) {
-  // Match CarControllerParams / global subaru so panda does not reject torque that
-  // carcontroller already clipped (multiplier 10 was far stricter than CC's 50).
+  // Pre-global driver torque limits, as upstream and every fork use. These must be at
+  // least as loose as CarControllerParams (Forester uses the same 75 / 10), or panda
+  // rejects torque that carcontroller already clipped.
   const TorqueSteeringLimits SUBARU_PG_STEERING_LIMITS = {
     .max_torque = 2047,
     .max_rt_delta = 940,
     .max_rate_up = 50,
     .max_rate_down = 70,
-    .driver_torque_multiplier = 50,
-    .driver_torque_allowance = 60,
+    .driver_torque_multiplier = 10,
+    .driver_torque_allowance = 75,
     .type = TorqueDriverLimited,
   };
 
@@ -108,6 +117,38 @@ static bool subaru_preglobal_tx_hook(const CANPacket_t *msg) {
       tx = false;
     }
   }
+
+  // Forester long. 808 is no power. Brake pressure is bits 0-15 of ES_Brake.
+  // Cruise_RPM is echoed from EyeSight and is not forced to a single inactive value.
+  if (subaru_pg_longitudinal) {
+    const LongitudinalLimits SUBARU_PG_LONG_LIMITS = {
+      .min_gas = 808,
+      .max_gas = 4000,
+      .inactive_gas = 808,
+      .max_brake = 500,
+    };
+
+    if (msg->addr == MSG_SUBARU_PG_ES_Distance) {
+      int cruise_throttle = GET_BYTES(msg, 0, 2) & 0xFFFU;
+      if (longitudinal_gas_checks(cruise_throttle, SUBARU_PG_LONG_LIMITS)) {
+        tx = false;
+      }
+    }
+
+    if (msg->addr == MSG_SUBARU_PG_ES_Brake) {
+      int brake_pressure = GET_BYTES(msg, 0, 2);
+      if (longitudinal_brake_checks(brake_pressure, SUBARU_PG_LONG_LIMITS)) {
+        tx = false;
+      }
+    }
+
+    if (msg->addr == MSG_SUBARU_PG_ES_Status) {
+      int cruise_rpm = GET_BYTES(msg, 2, 2);
+      if (cruise_rpm > 4000) {
+        tx = false;
+      }
+    }
+  }
   return tx;
 }
 
@@ -116,45 +157,64 @@ static safety_config subaru_preglobal_init(uint16_t param) {
     SUBARU_PG_COMMON_TX_MSGS
   };
 
+  static const CanMsg SUBARU_PG_LONG_ONLY_TX_MSGS[] = {
+    SUBARU_PG_COMMON_TX_MSGS
+    SUBARU_PG_LONG_TX_MSGS
+  };
+
   static const CanMsg subaru_pg_stop_and_go_tx_msgs[] = {
     SUBARU_PG_COMMON_TX_MSGS
     SUBARU_PG_STOP_AND_GO_TX_MSGS
   };
 
-  // TODO: do checksum and counter checks after adding the signals to the outback dbc file
-  static RxCheck subaru_preglobal_rx_checks[] = {
-    {.msg = {{MSG_SUBARU_PG_Throttle,        SUBARU_PG_MAIN_BUS, 8, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-    {.msg = {{MSG_SUBARU_PG_Steering_Torque, SUBARU_PG_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-    {.msg = {{MSG_SUBARU_PG_CruiseControl,   SUBARU_PG_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-    {.msg = {{MSG_SUBARU_PG_Wheel_Speeds,    SUBARU_PG_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-    {.msg = {{MSG_SUBARU_PG_Brake_Pedal,     SUBARU_PG_MAIN_BUS, 4, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-  };
-
-  // Forester-only: cam ES_DashStatus must be rx-whitelisted or panda never runs rx_hook for LKAS_Button.
-  static RxCheck subaru_preglobal_forester_rx_checks[] = {
-    {.msg = {{MSG_SUBARU_PG_Throttle,        SUBARU_PG_MAIN_BUS, 8, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-    {.msg = {{MSG_SUBARU_PG_Steering_Torque, SUBARU_PG_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-    {.msg = {{MSG_SUBARU_PG_CruiseControl,   SUBARU_PG_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-    {.msg = {{MSG_SUBARU_PG_Wheel_Speeds,    SUBARU_PG_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-    {.msg = {{MSG_SUBARU_PG_Brake_Pedal,     SUBARU_PG_MAIN_BUS, 4, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-    {.msg = {{MSG_SUBARU_PG_ES_DashStatus,   SUBARU_PG_CAM_BUS,  8, 20U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+  static const CanMsg subaru_pg_long_stop_and_go_tx_msgs[] = {
+    SUBARU_PG_COMMON_TX_MSGS
+    SUBARU_PG_LONG_TX_MSGS
+    SUBARU_PG_STOP_AND_GO_TX_MSGS
   };
 
   subaru_common_init();
   subaru_pg_lkas_button_valid = false;
   subaru_pg_lkas_button_last = false;
 
+  const uint16_t SUBARU_PG_PARAM_LONGITUDINAL = 2;
   const uint16_t SUBARU_PG_PARAM_REVERSED_DRIVER_TORQUE = 4;
   const uint16_t SUBARU_PG_PARAM_LKAS_BUTTON = 8;
 
   subaru_pg_reversed_driver_torque = GET_FLAG(param, SUBARU_PG_PARAM_REVERSED_DRIVER_TORQUE);
+  subaru_pg_longitudinal = GET_FLAG(param, SUBARU_PG_PARAM_LONGITUDINAL);
   const bool lkas_button = GET_FLAG(param, SUBARU_PG_PARAM_LKAS_BUTTON);
 
   safety_config ret;
   if (lkas_button) {
-    ret = subaru_stop_and_go ? BUILD_SAFETY_CFG(subaru_preglobal_forester_rx_checks, subaru_pg_stop_and_go_tx_msgs) : \
-                               BUILD_SAFETY_CFG(subaru_preglobal_forester_rx_checks, SUBARU_PG_TX_MSGS);
+    // Forester-only: cam ES_DashStatus must be rx-whitelisted or panda never runs rx_hook for LKAS_Button.
+    static RxCheck subaru_preglobal_forester_rx_checks[] = {
+      {.msg = {{MSG_SUBARU_PG_Throttle,        SUBARU_PG_MAIN_BUS, 8, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+      {.msg = {{MSG_SUBARU_PG_Steering_Torque, SUBARU_PG_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+      {.msg = {{MSG_SUBARU_PG_CruiseControl,   SUBARU_PG_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+      {.msg = {{MSG_SUBARU_PG_Wheel_Speeds,    SUBARU_PG_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+      {.msg = {{MSG_SUBARU_PG_Brake_Pedal,     SUBARU_PG_MAIN_BUS, 4, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+      {.msg = {{MSG_SUBARU_PG_ES_DashStatus,   SUBARU_PG_CAM_BUS,  8, 20U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    };
+
+    if (subaru_pg_longitudinal) {
+      ret = subaru_stop_and_go ? BUILD_SAFETY_CFG(subaru_preglobal_forester_rx_checks, subaru_pg_long_stop_and_go_tx_msgs) : \
+                                 BUILD_SAFETY_CFG(subaru_preglobal_forester_rx_checks, SUBARU_PG_LONG_ONLY_TX_MSGS);
+    } else {
+      ret = subaru_stop_and_go ? BUILD_SAFETY_CFG(subaru_preglobal_forester_rx_checks, subaru_pg_stop_and_go_tx_msgs) : \
+                                 BUILD_SAFETY_CFG(subaru_preglobal_forester_rx_checks, SUBARU_PG_TX_MSGS);
+    }
   } else {
+    // TODO: do checksum and counter checks after adding the signals to the outback dbc file
+    static RxCheck subaru_preglobal_rx_checks[] = {
+      {.msg = {{MSG_SUBARU_PG_Throttle,        SUBARU_PG_MAIN_BUS, 8, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+      {.msg = {{MSG_SUBARU_PG_Steering_Torque, SUBARU_PG_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+      {.msg = {{MSG_SUBARU_PG_CruiseControl,   SUBARU_PG_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+      {.msg = {{MSG_SUBARU_PG_Wheel_Speeds,    SUBARU_PG_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+      {.msg = {{MSG_SUBARU_PG_Brake_Pedal,     SUBARU_PG_MAIN_BUS, 4, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    };
+
+    // Long is Forester only (always with LKAS_BUTTON). Long without it gets no long TX msgs.
     ret = subaru_stop_and_go ? BUILD_SAFETY_CFG(subaru_preglobal_rx_checks, subaru_pg_stop_and_go_tx_msgs) : \
                                BUILD_SAFETY_CFG(subaru_preglobal_rx_checks, SUBARU_PG_TX_MSGS);
   }

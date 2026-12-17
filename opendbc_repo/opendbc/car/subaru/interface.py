@@ -16,7 +16,7 @@ class CarInterface(CarInterfaceBase):
 
   def update(self, can_packets: list[tuple[int, list[CanData]]]) -> tuple[structs.CarState, structs.CarStateSP]:
     # Preserve raw Forester ES_DashStatus bytes before parse so TX can clear only LKAS_Button.
-    if self.CP.flags & SubaruFlags.PREGLOBAL:
+    if self.CP.carFingerprint == CAR.SUBARU_FORESTER_PREGLOBAL:
       for _, frames in can_packets:
         for address, dat, src in frames:
           if address == _PREGLOBAL_FORESTER_ES_DASHSTATUS and src == CanBus.camera and len(dat) == 8:
@@ -105,8 +105,11 @@ class CarInterface(CarInterfaceBase):
     else:
       raise ValueError(f"unknown car: {candidate}")
 
-    ret.alphaLongitudinalAvailable = not (ret.flags & (SubaruFlags.GLOBAL_GEN2 | SubaruFlags.PREGLOBAL |
-                                                       SubaruFlags.LKAS_ANGLE | SubaruFlags.HYBRID))
+    if candidate == CAR.SUBARU_FORESTER_PREGLOBAL:
+      ret.alphaLongitudinalAvailable = True
+    else:
+      ret.alphaLongitudinalAvailable = not (ret.flags & (SubaruFlags.GLOBAL_GEN2 | SubaruFlags.PREGLOBAL |
+                                                         SubaruFlags.LKAS_ANGLE | SubaruFlags.HYBRID))
     ret.openpilotLongitudinalControl = alpha_long and ret.alphaLongitudinalAvailable
 
     if ret.flags & SubaruFlags.GLOBAL_GEN2 and ret.openpilotLongitudinalControl:

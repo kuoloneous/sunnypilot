@@ -924,6 +924,11 @@ class SafetyTest(SafetyTestBase):
             if attr == 'TestHyundaiCanfdLKASteeringLongEV' and current_test.startswith('TestToyota'):
               tx = list(filter(lambda m: m[0] not in [0x160, ], tx))
 
+            # Rivian longitudinal and pre-global Forester longitudinal both command 0x160 on bus 0.
+            if ((attr == "TestRivianLongitudinalSafety" and current_test.startswith("TestSubaruPreglobal")) or
+                (current_test == "TestRivianLongitudinalSafety" and attr.startswith("TestSubaruPreglobal"))):
+              tx = [m for m in tx if m != [0x160, 0]]
+
             # Volkswagen MQB longitudinal actuating message overlaps with the Subaru lateral actuating message
             if attr == 'TestVolkswagenMqbLongSafety' and current_test.startswith('TestSubaru'):
               tx = list(filter(lambda m: m[0] not in [0x122, ], tx))
