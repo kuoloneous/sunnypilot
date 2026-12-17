@@ -368,19 +368,37 @@ def create_preglobal_es_status(packer, es_status_msg, active, cruise_rpm):
   return packer.make_can_msg("ES_Status", CanBus.main, values)
 
 
-def create_preglobal_es_dashstatus(es_dashstatus_raw: bytes):
+def create_preglobal_es_dashstatus(es_dashstatus_raw: bytes, mask_eyesight_fault: bool = False):
   """Replace cam ES_DashStatus on the car bus with LKAS/hands-on bits cleared.
 
   Forester-only. Stock 0x163 is panda-blocked; re-TX the raw cam frame with:
   - LKAS_Button (bit 38) cleared so stock Eyesight does not latch from the button
   - Keep_Hands_On_Wheel (bits 34-35) cleared so the cluster does not chime
     "take the wheel" while MADS is steering (Eyesight still thinks LKAS is active)
+  When mask_eyesight_fault is set (openpilot long), also force:
+  - Not_Ready_Startup (bits 4-5) cleared
+  - Cruise_On (bit 16) set
+  so EyeSight's own fault state never reaches the car/cluster while we spoof long.
   Other undefined bits stay intact for EPS/cluster. No checksum on Forester ES_DashStatus.
   """
   dat = bytearray(es_dashstatus_raw)
   dat[4] &= ~((1 << 2) | (1 << 3))  # Keep_Hands_On_Wheel : 34|2@1+
   dat[4] &= ~(1 << 6)  # LKAS_Button : 38|1@1+
+  if mask_eyesight_fault:
+    dat[0] &= ~(0x3 << 4)  # Not_Ready_Startup : 4|2@1+
+    dat[2] |= 1 << 0  # Cruise_On : 16|1@1+
   return 0x163, bytes(dat), CanBus.main
+
+
+def create_preglobal_es_static_1(counter: int):
+  """Healthy Forester EyeSight 0x325 (ES_STATIC_1) layout for openpilot long.
+
+  Stock is 10 Hz: [counter, counter+0x40, 0xc0, 0...]. EyeSight switches byte2 away
+  from 0xc0 when it faults; we keep the healthy layout so the car never sees that.
+  """
+  c = int(counter) & 0xF
+  dat = bytes([c, c + 0x40, 0xC0, 0, 0, 0, 0, 0])
+  return 0x325, dat, CanBus.main
 
 
 def subaru_checksum(address: int, sig, d: bytearray) -> int:

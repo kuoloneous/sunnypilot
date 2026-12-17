@@ -131,3 +131,77 @@ class TestSubaruPreglobalCruise:
     ci = make_ci(CAR.SUBARU_OUTBACK_PREGLOBAL)
     sent = run_frames(ci, 60, cruise_enabled=False, driver_button=MAIN)
     assert not any(a == MAIN and b == MAIN for a, b in zip(sent, sent[1:], strict=False))
+
+
+class TestSubaruPreglobalEyesightFaultMask:
+  """Keep EyeSight's fault state off the car bus while openpilot long is enabled."""
+
+  def test_dashstatus_masks_not_ready_and_keeps_cruise_on(self):
+    from opendbc.car.subaru import subarucan
+
+    # Not_Ready_Startup=3 (bits 4-5), Cruise_On=0, plus LKAS_Button and hands-on set
+    raw = bytearray(8)
+    raw[0] |= 0x3 << 4
+    raw[2] &= ~0x1
+    raw[4] |= (1 << 2) | (1 << 3) | (1 << 6)
+
+    addr, dat, bus = subarucan.create_preglobal_es_dashstatus(bytes(raw), mask_eyesight_fault=True)
+    assert addr == 0x163
+    assert bus == 0
+    assert (dat[0] >> 4) & 0x3 == 0
+    assert dat[2] & 0x1 == 1
+    assert dat[4] & ((1 << 2) | (1 << 3) | (1 << 6)) == 0
+
+  def test_dashstatus_without_mask_preserves_fault_bits(self):
+    from opendbc.car.subaru import subarucan
+
+    raw = bytearray(8)
+    raw[0] |= 0x3 << 4
+    # Cruise_On already 0
+    addr, dat, bus = subarucan.create_preglobal_es_dashstatus(bytes(raw), mask_eyesight_fault=False)
+    assert (dat[0] >> 4) & 0x3 == 3
+    assert dat[2] & 0x1 == 0
+
+  def test_es_static_1_healthy_layout(self):
+    from opendbc.car.subaru import subarucan
+
+    addr, dat, bus = subarucan.create_preglobal_es_static_1(5)
+    assert addr == 0x325
+    assert bus == 0
+    assert dat == bytes([0x05, 0x45, 0xC0, 0, 0, 0, 0, 0])
+
+    _, dat15, _ = subarucan.create_preglobal_es_static_1(15)
+    assert dat15 == bytes([0x0F, 0x4F, 0xC0, 0, 0, 0, 0, 0])
+    _, dat16, _ = subarucan.create_preglobal_es_static_1(16)
+    assert dat16[0] == 0x00 and dat16[1] == 0x40
+
+  def test_controller_sends_static_1_when_long_enabled(self):
+    ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL, alpha_long=True)
+    sent = []
+
+    def capture_static(counter):
+      sent.append(counter)
+      return (0x325, b"\0" * 8, 0)
+
+    ci.CS.out = structs.CarState()
+    ci.CS.out.cruiseState.enabled = True
+    ci.CS.out.cruiseState.available = True
+    ci.CS.ready = True
+    ci.CS.cruise_button = 0
+    ci.CS.es_distance_msg = defaultdict(int)
+    ci.CS.es_brake_msg = defaultdict(int)
+    ci.CS.es_status_msg = defaultdict(int)
+    ci.CS.es_dashstatus_raw = bytes(8)
+
+    CC = structs.CarControl()
+    CC.longActive = True
+    CC = CC.as_reader()
+    base = "opendbc.car.subaru.carcontroller.subarucan."
+    with patch(base + "create_preglobal_es_distance", lambda *a, **k: (0, b"", 0)), \
+         patch(base + "create_preglobal_es_brake", lambda *a, **k: (0, b"", 0)), \
+         patch(base + "create_preglobal_es_status", lambda *a, **k: (0, b"", 0)), \
+         patch(base + "create_preglobal_es_dashstatus", lambda *a, **k: (0x163, b"\0" * 8, 0)), \
+         patch(base + "create_preglobal_es_static_1", capture_static):
+      for _ in range(20):
+        ci.apply(CC, structs.CarControlSP(), 0)
+    assert sent == [0, 1]

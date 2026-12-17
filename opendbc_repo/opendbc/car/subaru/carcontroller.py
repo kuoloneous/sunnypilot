@@ -139,8 +139,17 @@ class CarController(CarControllerBase, SnGCarController):
 
         # Forester only: replace cam ES_DashStatus (0x163) with LKAS_Button and
         # Keep_Hands_On_Wheel cleared. Other pre-global platforms are unchanged.
+        # With openpilot long, also mask EyeSight's Not_Ready/Cruise_On fault bits.
         if self.CP.carFingerprint == CAR.SUBARU_FORESTER_PREGLOBAL and len(CS.es_dashstatus_raw) == 8:
-          can_sends.append(subarucan.create_preglobal_es_dashstatus(CS.es_dashstatus_raw))
+          can_sends.append(subarucan.create_preglobal_es_dashstatus(
+            CS.es_dashstatus_raw, mask_eyesight_fault=self.CP.openpilotLongitudinalControl))
+
+        # Forester long: replace EyeSight's 0x325 so a fault layout never reaches the car.
+        # Stock rate is 10 Hz; panda blocks the camera copy while long is enabled.
+        if (self.CP.openpilotLongitudinalControl and
+            self.CP.carFingerprint == CAR.SUBARU_FORESTER_PREGLOBAL and
+            self.frame % 10 == 0):
+          can_sends.append(subarucan.create_preglobal_es_static_1(self.frame // 10))
 
     else:
       if self.frame % 10 == 0:
