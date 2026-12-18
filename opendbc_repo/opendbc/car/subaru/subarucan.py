@@ -325,6 +325,9 @@ def create_preglobal_es_distance(packer, cruise_button, es_distance_msg, cruise_
     values["Cruise_Throttle"] = int(cruise_throttle)
     values["Cruise_Brake_Active"] = int(bool(brake_active))
     values["Cruise_Fault"] = 0
+    # EyeSight flips Signal2 to 2 when it faults; healthy engaged stock is 0.
+    # The car drops cruise ~0.1 s after seeing the fault value, so mask it like Cruise_Fault.
+    values["Signal2"] = 0
   values["Checksum"] = subaru_preglobal_checksum(packer, values, "ES_Distance")
 
   return packer.make_can_msg("ES_Distance", CanBus.main, values)
@@ -381,6 +384,7 @@ def create_preglobal_es_dashstatus(es_dashstatus_raw: bytes, mask_eyesight_fault
   When mask_eyesight_fault is set (openpilot long), also force:
   - Not_Ready_Startup (bits 4-5) cleared
   - Cruise_On (bit 16) set
+  - unnamed bit 36 cleared (0 in all healthy stock frames, set only on EyeSight fault)
   so EyeSight's own fault state never reaches the car/cluster while we spoof long.
   Other undefined bits stay intact for EPS/cluster. No checksum on Forester ES_DashStatus.
   """
@@ -390,6 +394,7 @@ def create_preglobal_es_dashstatus(es_dashstatus_raw: bytes, mask_eyesight_fault
   if mask_eyesight_fault:
     dat[0] &= ~(0x3 << 4)  # Not_Ready_Startup : 4|2@1+
     dat[2] |= 1 << 0  # Cruise_On : 16|1@1+
+    dat[4] &= ~(1 << 4)  # unnamed fault bit : 36|1@1+
   return 0x163, bytes(dat), CanBus.main
 
 

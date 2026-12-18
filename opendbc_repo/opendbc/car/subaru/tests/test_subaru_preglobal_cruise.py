@@ -139,28 +139,52 @@ class TestSubaruPreglobalEyesightFaultMask:
   def test_dashstatus_masks_not_ready_and_keeps_cruise_on(self):
     from opendbc.car.subaru import subarucan
 
-    # Not_Ready_Startup=3 (bits 4-5), Cruise_On=0, plus LKAS_Button and hands-on set
+    # Not_Ready_Startup=3 (bits 4-5), Cruise_On=0, unnamed fault bit 36 set, plus LKAS_Button and hands-on set
     raw = bytearray(8)
     raw[0] |= 0x3 << 4
     raw[2] &= ~0x1
-    raw[4] |= (1 << 2) | (1 << 3) | (1 << 6)
+    raw[4] |= (1 << 2) | (1 << 3) | (1 << 4) | (1 << 6)
 
     addr, dat, bus = subarucan.create_preglobal_es_dashstatus(bytes(raw), mask_eyesight_fault=True)
     assert addr == 0x163
     assert bus == 0
     assert (dat[0] >> 4) & 0x3 == 0
     assert dat[2] & 0x1 == 1
-    assert dat[4] & ((1 << 2) | (1 << 3) | (1 << 6)) == 0
+    assert dat[4] & ((1 << 2) | (1 << 3) | (1 << 4) | (1 << 6)) == 0
 
   def test_dashstatus_without_mask_preserves_fault_bits(self):
     from opendbc.car.subaru import subarucan
 
     raw = bytearray(8)
     raw[0] |= 0x3 << 4
+    raw[4] |= 1 << 4
     # Cruise_On already 0
     addr, dat, bus = subarucan.create_preglobal_es_dashstatus(bytes(raw), mask_eyesight_fault=False)
     assert (dat[0] >> 4) & 0x3 == 3
     assert dat[2] & 0x1 == 0
+    assert dat[4] & (1 << 4) == (1 << 4)
+
+  def test_es_distance_signal2_masked_when_throttle_given(self):
+    from opendbc.can import CANPacker, CANParser
+    from opendbc.car import Bus
+    from opendbc.car.subaru import subarucan
+    from opendbc.car.subaru.values import DBC
+
+    packer = CANPacker(DBC[CAR.SUBARU_FORESTER_PREGLOBAL][Bus.pt])
+
+    def roundtrip(signal2, cruise_throttle):
+      msg = defaultdict(int)
+      msg["Signal2"] = signal2
+      msg["Cruise_Fault"] = 1
+      addr, dat, bus = subarucan.create_preglobal_es_distance(packer, 0, msg, cruise_throttle=cruise_throttle, brake_active=False)
+      parser = CANParser(DBC[CAR.SUBARU_FORESTER_PREGLOBAL][Bus.pt], [("ES_Distance", 0)], bus)
+      parser.update([(1, [(addr, dat, bus)])])
+      return parser.vl["ES_Distance"]["Signal2"], parser.vl["ES_Distance"]["Cruise_Fault"]
+
+    # EyeSight fault flips Signal2 to 2; while we spoof throttle it must read healthy 0
+    assert roundtrip(2, 900) == (0, 0)
+    # Without a throttle spoof the stock value passes through untouched
+    assert roundtrip(2, None) == (2, 1)
 
   def test_es_static_1_healthy_layout(self):
     from opendbc.car.subaru import subarucan
