@@ -170,6 +170,16 @@ class CarController(CarControllerBase, SnGCarController):
           can_sends.append(subarucan.create_preglobal_es_22a(CS.es_22a_raw, self.es_22a_counter))
           self.es_22a_counter = (self.es_22a_counter + 1) & 0xFF
 
+      # Forester long: relay bus-0 Brake_Type (0xD3, 50 Hz) onto bus 2 with Brake_Cruise_On
+      # matching EyeSight's own ES_Brake.Cruise_Brake_Active so EyeSight does not fault on
+      # brake-command divergence.
+      if (self.CP.openpilotLongitudinalControl and
+          self.CP.carFingerprint == CAR.SUBARU_FORESTER_PREGLOBAL and
+          self.frame % 2 == 0 and
+          len(CS.brake_type_raw) == 7):
+        es_brake_active = bool(CS.es_brake_msg.get("Cruise_Brake_Active", 0))
+        can_sends.append(subarucan.create_preglobal_brake_type(CS.brake_type_raw, es_brake_active))
+
     else:
       if self.frame % 10 == 0:
         can_sends.append(subarucan.create_es_dashstatus(self.packer, self.frame // 10, CS.es_dashstatus_msg, CC.enabled,

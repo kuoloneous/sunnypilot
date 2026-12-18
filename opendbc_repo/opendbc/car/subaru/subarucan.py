@@ -433,6 +433,21 @@ def create_preglobal_es_22a(es_22a_raw: bytes, counter: int):
   return 0x22A, bytes(dat), CanBus.main
 
 
+def create_preglobal_brake_type(brake_type_raw: bytes, cruise_brake_active: bool):
+  """Re-TX bus-0 Brake_Type (0xD3, 7 bytes) onto bus 2 with Brake_Cruise_On mirrored to EyeSight.
+
+  Stock Brake_Type has a 100% correlation between Brake_Cruise_On (bit 42, byte5 bit2)
+  and ES_Brake.Cruise_Brake_Active, with no checksum byte. Mirroring EyeSight's own
+  Cruise_Brake_Active onto bus 2 prevents EyeSight's 0.52 s brake-supervision fault.
+  """
+  dat = bytearray(brake_type_raw)
+  if cruise_brake_active:
+    dat[5] |= 1 << 2  # Brake_Cruise_On : 42|1@1+
+  else:
+    dat[5] &= ~(1 << 2)
+  return 0xD3, bytes(dat), CanBus.camera
+
+
 def subaru_checksum(address: int, sig, d: bytearray) -> int:
   s = 0
   addr = address

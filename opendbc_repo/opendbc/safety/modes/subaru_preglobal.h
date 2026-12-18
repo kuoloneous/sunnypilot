@@ -10,6 +10,7 @@
 #define MSG_SUBARU_PG_CruiseControl         0x144U
 #define MSG_SUBARU_PG_Throttle              0x140U
 #define MSG_SUBARU_PG_Wheel_Speeds          0xD4U
+#define MSG_SUBARU_PG_Brake_Type            0xD3U
 #define MSG_SUBARU_PG_Brake_Pedal           0xD1U
 #define MSG_SUBARU_PG_ES_Brake              0x160U
 #define MSG_SUBARU_PG_ES_Status             0x162U
@@ -45,6 +46,7 @@
   {MSG_SUBARU_PG_ES_Status,   SUBARU_PG_MAIN_BUS, 8, .check_relay = true}, \
   {MSG_SUBARU_PG_ES_STATIC_1, SUBARU_PG_MAIN_BUS, 8, .check_relay = true}, \
   {MSG_SUBARU_PG_ES_22A,      SUBARU_PG_MAIN_BUS, 8, .check_relay = true}, \
+  {MSG_SUBARU_PG_Brake_Type,  SUBARU_PG_CAM_BUS,  7, .check_relay = true}, \
 
 static bool subaru_pg_reversed_driver_torque = false;
 

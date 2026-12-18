@@ -24,6 +24,8 @@ class CarInterface(CarInterfaceBase):
             self.CS.es_dashstatus_raw = bytes(dat)
           elif address == _PREGLOBAL_FORESTER_ES_22A and src == CanBus.camera and len(dat) == 8:
             self.CS.es_22a_raw = bytes(dat)
+          elif address == 0xD3 and src == CanBus.main and len(dat) == 7:
+            self.CS.brake_type_raw = bytes(dat)
     return super().update(can_packets)
 
   @staticmethod
