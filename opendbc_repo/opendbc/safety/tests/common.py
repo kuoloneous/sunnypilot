@@ -929,13 +929,16 @@ class SafetyTest(SafetyTestBase):
                 (current_test == "TestRivianLongitudinalSafety" and attr.startswith("TestSubaruPreglobal"))):
               tx = [m for m in tx if m != [0x160, 0]]
 
-            # Global Gen2 (EyeSight disabled) and pre-global Forester long both TX 0x325/0x22a on bus 0.
+            # Global Gen2 (EyeSight disabled) and pre-global both TX 0x325/0x22a on bus 0 and
+            # 0x787 (EyeSight UDS) on bus 2.
             gen2_long = "TestSubaruGen2LongitudinalSafety"
-            pg_forester_long = ("TestSubaruPreglobalForesterLongSafety",
-                                "TestSubaruPreglobalForesterLongStopAndGoSafety")
-            if ((attr == gen2_long and current_test in pg_forester_long) or
-                (current_test == gen2_long and attr in pg_forester_long)):
-              tx = [m for m in tx if m not in ([0x325, 0], [0x22A, 0])]
+            if ((attr == gen2_long and current_test.startswith("TestSubaruPreglobal")) or
+                (current_test == gen2_long and attr.startswith("TestSubaruPreglobal"))):
+              tx = [m for m in tx if m not in ([0x325, 0], [0x22A, 0], [0x787, 2])]
+
+            # Pre-global allows any 0x787 frame (EyeSight UDS probe/disable); Elm327 claims the whole range.
+            if attr == 'TestElm327' and current_test.startswith('TestSubaruPreglobal'):
+              tx = [m for m in tx if m != [0x787, 2]]
 
             # Volkswagen MQB longitudinal actuating message overlaps with the Subaru lateral actuating message
             if attr == 'TestVolkswagenMqbLongSafety' and current_test.startswith('TestSubaru'):

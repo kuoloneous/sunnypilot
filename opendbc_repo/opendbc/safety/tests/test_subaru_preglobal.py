@@ -11,7 +11,7 @@ from opendbc.safety.tests.common import CANPackerSafety
 class TestSubaruPreglobalSafety(common.CarSafetyTest, common.DriverTorqueSteeringSafetyTest):
   FLAGS = 0
   DBC = "subaru_outback_2015_generated"
-  TX_MSGS = [[0x161, 0], [0x164, 0], [0x163, 0]]
+  TX_MSGS = [[0x161, 0], [0x164, 0], [0x163, 0], [0x787, 2]]
   RELAY_MALFUNCTION_ADDRS = {0: (0x164, 0x161, 0x163)}
   FWD_BLACKLISTED_ADDRS = {2: [0x161, 0x164, 0x163]}
 
@@ -115,7 +115,7 @@ class TestSubaruPreglobalForesterLongSafety(TestSubaruPreglobalForesterLkasButto
   FLAGS = (SubaruSafetyFlags.PREGLOBAL_REVERSED_DRIVER_TORQUE |
            SubaruSafetyFlags.PREGLOBAL_LKAS_BUTTON |
            SubaruSafetyFlags.LONG)
-  TX_MSGS = [[0x161, 0], [0x164, 0], [0x163, 0], [0x160, 0], [0x162, 0], [0x325, 0], [0x22A, 0]]
+  TX_MSGS = [[0x161, 0], [0x164, 0], [0x163, 0], [0x787, 2], [0x160, 0], [0x162, 0], [0x325, 0], [0x22A, 0]]
   RELAY_MALFUNCTION_ADDRS = {0: (0x164, 0x161, 0x163, 0x160, 0x162, 0x325, 0x22A)}
   FWD_BLACKLISTED_ADDRS = {2: [0x161, 0x164, 0x163, 0x160, 0x162, 0x325, 0x22A]}
 
