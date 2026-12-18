@@ -186,6 +186,27 @@ class TestSubaruPreglobalEyesightFaultMask:
     # Without a throttle spoof the stock value passes through untouched
     assert roundtrip(2, None) == (2, 1)
 
+  def test_es_distance_car_follow_claimed_while_braking(self):
+    from opendbc.can import CANPacker, CANParser
+    from opendbc.car import Bus
+    from opendbc.car.subaru import subarucan
+    from opendbc.car.subaru.values import DBC
+
+    packer = CANPacker(DBC[CAR.SUBARU_FORESTER_PREGLOBAL][Bus.pt])
+
+    def roundtrip(car_follow, brake_active):
+      msg = defaultdict(int)
+      msg["Car_Follow"] = car_follow
+      addr, dat, bus = subarucan.create_preglobal_es_distance(packer, 0, msg, cruise_throttle=808, brake_active=brake_active)
+      parser = CANParser(DBC[CAR.SUBARU_FORESTER_PREGLOBAL][Bus.pt], [("ES_Distance", 0)], bus)
+      parser.update([(1, [(addr, dat, bus)])])
+      return parser.vl["ES_Distance"]["Car_Follow"]
+
+    # Faulted EyeSight freezes Car_Follow=0; while we brake the fiction must claim following
+    assert roundtrip(0, True) == 1
+    assert roundtrip(0, False) == 0
+    assert roundtrip(1, False) == 1
+
   def test_es_static_1_healthy_layout(self):
     from opendbc.car.subaru import subarucan
 

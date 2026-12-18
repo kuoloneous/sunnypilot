@@ -328,6 +328,10 @@ def create_preglobal_es_distance(packer, cruise_button, es_distance_msg, cruise_
     # EyeSight flips Signal2 to 2 when it faults; healthy engaged stock is 0.
     # The car drops cruise ~0.1 s after seeing the fault value, so mask it like Cruise_Fault.
     values["Signal2"] = 0
+    # Faulted EyeSight freezes Car_Follow at 0, but stock only brakes to a stop with
+    # Car_Follow=1; the car cancels cruise at low speed (~30 km/h) when braking
+    # without it. While we brake, claim following.
+    values["Car_Follow"] = int(values["Car_Follow"]) or int(bool(brake_active))
   values["Checksum"] = subaru_preglobal_checksum(packer, values, "ES_Distance")
 
   return packer.make_can_msg("ES_Distance", CanBus.main, values)
