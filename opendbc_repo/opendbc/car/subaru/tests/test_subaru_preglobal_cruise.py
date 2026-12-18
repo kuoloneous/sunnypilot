@@ -172,17 +172,19 @@ class TestSubaruPreglobalEyesightFaultMask:
 
     packer = CANPacker(DBC[CAR.SUBARU_FORESTER_PREGLOBAL][Bus.pt])
 
-    def roundtrip(signal2, cruise_throttle):
+    def roundtrip(signal2, cruise_throttle, brake_active=False):
       msg = defaultdict(int)
       msg["Signal2"] = signal2
       msg["Cruise_Fault"] = 1
-      addr, dat, bus = subarucan.create_preglobal_es_distance(packer, 0, msg, cruise_throttle=cruise_throttle, brake_active=False)
+      addr, dat, bus = subarucan.create_preglobal_es_distance(packer, 0, msg, cruise_throttle=cruise_throttle, brake_active=brake_active)
       parser = CANParser(DBC[CAR.SUBARU_FORESTER_PREGLOBAL][Bus.pt], [("ES_Distance", 0)], bus)
       parser.update([(1, [(addr, dat, bus)])])
       return parser.vl["ES_Distance"]["Signal2"], parser.vl["ES_Distance"]["Cruise_Fault"]
 
-    # EyeSight fault flips Signal2 to 2; while we spoof throttle it must read healthy 0
+    # EyeSight fault flips Signal2 to 2/3; while we spoof throttle it must read a healthy
+    # mode: conventional (0) when not braking, ACC following (1) while braking
     assert roundtrip(2, 900) == (0, 0)
+    assert roundtrip(3, 808, brake_active=True) == (1, 0)
     # Without a throttle spoof the stock value passes through untouched
     assert roundtrip(2, None) == (2, 1)
 
