@@ -124,6 +124,13 @@ class CarController(CarControllerBase, SnGCarController):
             cruise_brake = int(round(cruise_brake * np.interp(CS.out.vEgo, [8.0, 14.0], [1.25, 1.0])))
             cruise_throttle = int(np.clip(cruise_throttle, CarControllerParams.PG_THROTTLE_INACTIVE, CarControllerParams.PG_THROTTLE_MAX))
             cruise_brake = int(np.clip(cruise_brake, 0, CarControllerParams.PG_BRAKE_MAX))
+            # The brake lookup is zero for accel > -0.4, so gentle-follow demand (~-0.35)
+            # left the fiction at throttle ~1100-1500 with no brake pressure and Signal2=0.
+            # Dwelling in that state made the ECU cancel cruise (route 0000003f drops at
+            # TX throttle ~1135). Floor the pressure so the fiction is a stock-like gentle
+            # brake (throttle inactive, following claimed) in that band.
+            if actuators.accel < -0.3 and cruise_brake == 0:
+              cruise_brake = 25
             if cruise_brake > 0:
               cruise_throttle = CarControllerParams.PG_THROTTLE_INACTIVE
           else:

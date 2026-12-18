@@ -373,3 +373,52 @@ class TestSubaruPreglobalBrakeConsistency:
 
     assert brake_value_at(20.0) == 280
     assert brake_value_at(5.0) == 350
+
+  def test_gentle_follow_demand_claims_brake(self):
+    # Route 0000003f: gentle-follow demand (~-0.35) dwelled at TX throttle ~1135 with zero
+    # brake pressure (brake lookup deadband above -0.4) and the ECU cancelled cruise.
+    # The controller floors brake pressure below -0.3 so the fiction is throttle-inactive
+    # with following claimed, like stock gentle braking.
+    def fiction_at(accel):
+      ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL, alpha_long=True)
+      seen = {}
+
+      def fake_distance(packer, cruise_button, msg, cruise_throttle=None, brake_active=None):
+        seen["thr"] = cruise_throttle
+        seen["brake"] = brake_active
+        return (0, b"", 0)
+
+      ci.CS.out = structs.CarState()
+      ci.CS.out.cruiseState.enabled = True
+      ci.CS.out.cruiseState.available = True
+      ci.CS.out.vEgo = 20.0
+      ci.CS.ready = True
+      ci.CS.cruise_button = 0
+      ci.CS.es_distance_msg = defaultdict(int)
+      ci.CS.es_brake_msg = defaultdict(int)
+      ci.CS.es_status_msg = defaultdict(int)
+      ci.CS.es_dashstatus_raw = bytes(8)
+      ci.CS.es_22a_raw = bytes(8)
+
+      CC = structs.CarControl()
+      CC.longActive = True
+      CC.actuators.accel = accel
+      CC = CC.as_reader()
+      base = "opendbc.car.subaru.carcontroller.subarucan."
+      with patch(base + "create_preglobal_es_distance", fake_distance), \
+           patch(base + "create_preglobal_es_brake", lambda *a, **k: (0, b"", 0)), \
+           patch(base + "create_preglobal_es_status", lambda *a, **k: (0, b"", 0)), \
+           patch(base + "create_preglobal_es_dashstatus", lambda *a, **k: (0x163, b"\0" * 8, 0)), \
+           patch(base + "create_preglobal_es_static_1", lambda *a, **k: (0x325, b"\0" * 8, 0)), \
+           patch(base + "create_preglobal_es_22a", lambda *a, **k: (0x22A, b"\0" * 8, 0)):
+        for _ in range(6):
+          ci.apply(CC, structs.CarControlSP(), 0)
+      return seen["thr"], seen["brake"]
+
+    # in the old deadband: gentle brake claimed, throttle inactive
+    assert fiction_at(-0.35) == (808, True)
+    # above the band: throttle path unchanged
+    thr, brake = fiction_at(-0.2)
+    assert thr > 808 and brake is False
+    thr, brake = fiction_at(0.3)
+    assert thr > 808 and brake is False
