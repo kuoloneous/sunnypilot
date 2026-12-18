@@ -235,12 +235,12 @@ static safety_config subaru_preglobal_init(uint16_t param) {
 static bool subaru_preglobal_fwd_hook(int bus_num, int addr) {
   bool block_msg = false;
 
-  // Experiment E1a: block Engine (wheel torque/RPM) forwarding to the camera bus in long
-  // mode to test whether EyeSight supervises achieved torque against its commands.
-  // E1 (0x140+0x141+0xD0) faulted EyeSight at standstill, so bisect which frame it requires.
+  // Experiment E1b: block G_Sensor forwarding to the camera bus in long mode.
+  // E1 (0x140+0x141+0xD0) and E1a (0x141 alone) faulted EyeSight at standstill
+  // (~1 s after boot), so 0x141 is required; bisect the remaining addresses.
   if (subaru_pg_longitudinal && (bus_num == (int)SUBARU_PG_MAIN_BUS)) {
     const unsigned int uaddr = (unsigned int)addr;
-    if (uaddr == MSG_SUBARU_PG_Engine) {
+    if (uaddr == MSG_SUBARU_PG_G_Sensor) {
       block_msg = true;
     }
   }
