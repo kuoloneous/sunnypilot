@@ -205,3 +205,83 @@ class TestSubaruPreglobalEyesightFaultMask:
       for _ in range(20):
         ci.apply(CC, structs.CarControlSP(), 0)
     assert sent == [0, 1]
+
+
+class TestSubaruPreglobalBrakeConsistency:
+  """ES_Status.Brake must mirror the brake we apply, like stock (Brake=1 iff brake pressure > 0)."""
+
+  def _es_status_brake(self, msg_brake, brake_active):
+    from collections import defaultdict as dd
+
+    from opendbc.can import CANPacker, CANParser
+    from opendbc.car.subaru import subarucan
+    from opendbc.car.subaru.values import DBC
+
+    packer = CANPacker(DBC[CAR.SUBARU_FORESTER_PREGLOBAL][1]) if 1 in DBC[CAR.SUBARU_FORESTER_PREGLOBAL] else None
+    if packer is None:
+      from opendbc.car import Bus
+      packer = CANPacker(DBC[CAR.SUBARU_FORESTER_PREGLOBAL][Bus.pt])
+    msg = dd(int)
+    msg["Brake"] = msg_brake
+    addr, dat, bus = subarucan.create_preglobal_es_status(packer, msg, False, 1200, brake_active=brake_active)
+    parser = CANParser(DBC[CAR.SUBARU_FORESTER_PREGLOBAL][Bus.pt], [("ES_Status", 0)], bus)
+    parser.update([(1, [(addr, dat, bus)])])
+    return parser.vl["ES_Status"]["Brake"]
+
+  def test_brake_bit_set_while_we_brake(self):
+    assert self._es_status_brake(msg_brake=0, brake_active=True) == 1
+
+  def test_brake_bit_clear_when_we_do_not_brake(self):
+    assert self._es_status_brake(msg_brake=1, brake_active=False) == 0
+
+  def test_es_22a_counters_continue_and_payload_preserved(self):
+    from opendbc.car.subaru import subarucan
+
+    raw = bytes([0x2D, 0x2F, 0x1C, 0x00, 0x80, 0xFF, 0x7F, 0x00])
+    addr, dat, bus = subarucan.create_preglobal_es_22a(raw, 0x10)
+    assert addr == 0x22A
+    assert bus == 0
+    assert dat[0] == 0x10 and dat[1] == 0x12
+    assert dat[2:] == raw[2:]
+
+  def test_es_22a_default_payload_without_raw(self):
+    from opendbc.car.subaru import subarucan
+
+    addr, dat, bus = subarucan.create_preglobal_es_22a(b"", 3)
+    assert dat == bytes([3, 5, 0, 0, 0x80, 0xFF, 0x7F, 0])
+
+  def test_controller_sends_es_22a_and_mirrors_brake(self):
+    ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL, alpha_long=True)
+    counters = []
+    brake_seen = {}
+
+    def fake_status(packer, msg, active, cruise_rpm, brake_active=False):
+      brake_seen["v"] = brake_active
+      return (0, b"", 0)
+
+    ci.CS.out = structs.CarState()
+    ci.CS.out.cruiseState.enabled = True
+    ci.CS.out.cruiseState.available = True
+    ci.CS.ready = True
+    ci.CS.cruise_button = 0
+    ci.CS.es_distance_msg = defaultdict(int)
+    ci.CS.es_brake_msg = defaultdict(int)
+    ci.CS.es_status_msg = defaultdict(int)
+    ci.CS.es_dashstatus_raw = bytes(8)
+    ci.CS.es_22a_raw = bytes([5, 7, 0x1C, 0, 0x80, 0xFF, 0x7F, 0])
+
+    CC = structs.CarControl()
+    CC.longActive = True
+    CC.actuators.accel = -2.0
+    CC = CC.as_reader()
+    base = "opendbc.car.subaru.carcontroller.subarucan."
+    with patch(base + "create_preglobal_es_distance", lambda *a, **k: (0, b"", 0)), \
+         patch(base + "create_preglobal_es_brake", lambda *a, **k: (0, b"", 0)), \
+         patch(base + "create_preglobal_es_status", fake_status), \
+         patch(base + "create_preglobal_es_dashstatus", lambda *a, **k: (0x163, b"\0" * 8, 0)), \
+         patch(base + "create_preglobal_es_static_1", lambda *a, **k: (0x325, b"\0" * 8, 0)), \
+         patch(base + "create_preglobal_es_22a", lambda raw, c: (counters.append(c), (0x22A, b"\0" * 8, 0))[1]):
+      for _ in range(20):
+        ci.apply(CC, structs.CarControlSP(), 0)
+    assert counters == [5, 6]
+    assert brake_seen["v"] is True

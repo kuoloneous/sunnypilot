@@ -115,9 +115,9 @@ class TestSubaruPreglobalForesterLongSafety(TestSubaruPreglobalForesterLkasButto
   FLAGS = (SubaruSafetyFlags.PREGLOBAL_REVERSED_DRIVER_TORQUE |
            SubaruSafetyFlags.PREGLOBAL_LKAS_BUTTON |
            SubaruSafetyFlags.LONG)
-  TX_MSGS = [[0x161, 0], [0x164, 0], [0x163, 0], [0x160, 0], [0x162, 0], [0x325, 0]]
-  RELAY_MALFUNCTION_ADDRS = {0: (0x164, 0x161, 0x163, 0x160, 0x162, 0x325)}
-  FWD_BLACKLISTED_ADDRS = {2: [0x161, 0x164, 0x163, 0x160, 0x162, 0x325]}
+  TX_MSGS = [[0x161, 0], [0x164, 0], [0x163, 0], [0x160, 0], [0x162, 0], [0x325, 0], [0x22A, 0]]
+  RELAY_MALFUNCTION_ADDRS = {0: (0x164, 0x161, 0x163, 0x160, 0x162, 0x325, 0x22A)}
+  FWD_BLACKLISTED_ADDRS = {2: [0x161, 0x164, 0x163, 0x160, 0x162, 0x325, 0x22A]}
 
   MIN_GAS = 808
   MAX_GAS = 4000
@@ -150,7 +150,7 @@ class TestSubaruPreglobalForesterLongSafety(TestSubaruPreglobalForesterLkasButto
       self.assertFalse(self._tx(msg))
 
   def test_long_messages_not_allowed_on_camera_bus(self):
-    for addr in (0x160, 0x161, 0x162, 0x325):
+    for addr in (0x160, 0x161, 0x162, 0x325, 0x22A):
       self.assertFalse(self._tx(libsafety_py.make_CANPacket(addr, 2, bytes(8))), hex(addr))
 
   def test_es_static_1_allowed_on_main_bus(self):

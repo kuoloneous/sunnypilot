@@ -352,7 +352,7 @@ def create_preglobal_es_brake(packer, es_brake_msg, active, brake_value):
   return packer.make_can_msg("ES_Brake", CanBus.main, values)
 
 
-def create_preglobal_es_status(packer, es_status_msg, active, cruise_rpm):
+def create_preglobal_es_status(packer, es_status_msg, active, cruise_rpm, brake_active=False):
   values = {s: es_status_msg[s] for s in [
     "Brake",
     "Cruise_Activated",
@@ -362,6 +362,9 @@ def create_preglobal_es_status(packer, es_status_msg, active, cruise_rpm):
 
   values["Cruise_RPM"] = int(cruise_rpm)
   values["Cruise_Activated"] = int(active or values["Cruise_Activated"])
+  # Mirror the brake we actually apply. Stock sets Brake=1 whenever Brake_Pressure>0;
+  # leaving EyeSight's copy (0 while it thinks it is throttling) contradicts ES_Brake/ES_Distance.
+  values["Brake"] = int(bool(brake_active))
   # Checksum is byte 4 on this message, not the last byte.
   values["Checksum"] = subaru_preglobal_checksum(packer, values, "ES_Status", checksum_byte=4)
 
@@ -399,6 +402,23 @@ def create_preglobal_es_static_1(counter: int):
   c = int(counter) & 0xF
   dat = bytes([c, c + 0x40, 0xC0, 0, 0, 0, 0, 0])
   return 0x325, dat, CanBus.main
+
+
+def create_preglobal_es_22a(es_22a_raw: bytes, counter: int):
+  """Re-TX Forester EyeSight 0x22a for openpilot long with our own continuing counters.
+
+  Stock is 10 Hz: [counter, counter+2, signal..., 0, 0, 0x80, 0xff, 0x7f, 0]. Other
+  payload bytes are copied from the latest cam frame; only the counter pair is ours,
+  so an EyeSight counter jump at its fault never reaches the car.
+  """
+  if len(es_22a_raw) == 8:
+    dat = bytearray(es_22a_raw)
+  else:
+    dat = bytearray([0, 2, 0, 0, 0x80, 0xFF, 0x7F, 0])
+  c = int(counter) & 0xFF
+  dat[0] = c
+  dat[1] = (c + 2) & 0xFF
+  return 0x22A, bytes(dat), CanBus.main
 
 
 def subaru_checksum(address: int, sig, d: bytearray) -> int:

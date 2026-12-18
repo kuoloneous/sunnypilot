@@ -17,6 +17,7 @@
 #define MSG_SUBARU_PG_ES_LKAS               0x164U
 #define MSG_SUBARU_PG_ES_Distance           0x161U
 #define MSG_SUBARU_PG_ES_STATIC_1           0x325U
+#define MSG_SUBARU_PG_ES_22A                0x22AU
 #define MSG_SUBARU_PG_Steering_Torque       0x371U
 
 #define SUBARU_PG_MAIN_BUS 0U
@@ -35,11 +36,13 @@
 
 // Forester longitudinal. Stock camera copies of these are blocked while openpilot sends them.
 // ES_STATIC_1 (0x325) carries EyeSight's fault layout; block and replace so the car never
-// sees EyeSight declaring itself not ready while we are spoofing long.
+// sees EyeSight declaring itself not ready while we are spoofing long. 0x22a is blocked for
+// the same reason: its counter pair jumps when EyeSight faults.
 #define SUBARU_PG_LONG_TX_MSGS \
   {MSG_SUBARU_PG_ES_Brake,    SUBARU_PG_MAIN_BUS, 8, .check_relay = true}, \
   {MSG_SUBARU_PG_ES_Status,   SUBARU_PG_MAIN_BUS, 8, .check_relay = true}, \
   {MSG_SUBARU_PG_ES_STATIC_1, SUBARU_PG_MAIN_BUS, 8, .check_relay = true}, \
+  {MSG_SUBARU_PG_ES_22A,      SUBARU_PG_MAIN_BUS, 8, .check_relay = true}, \
 
 static bool subaru_pg_reversed_driver_torque = false;
 

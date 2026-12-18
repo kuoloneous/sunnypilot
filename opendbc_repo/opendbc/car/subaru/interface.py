@@ -8,6 +8,7 @@ from opendbc.car.subaru.values import CAR, GLOBAL_ES_ADDR, CanBus, SubaruFlags, 
 
 # Forester pre-global ES_DashStatus on cam bus; Outback/Legacy use 0x166 instead.
 _PREGLOBAL_FORESTER_ES_DASHSTATUS = 0x163
+_PREGLOBAL_FORESTER_ES_22A = 0x22A
 
 
 class CarInterface(CarInterfaceBase):
@@ -21,6 +22,8 @@ class CarInterface(CarInterfaceBase):
         for address, dat, src in frames:
           if address == _PREGLOBAL_FORESTER_ES_DASHSTATUS and src == CanBus.camera and len(dat) == 8:
             self.CS.es_dashstatus_raw = bytes(dat)
+          elif address == _PREGLOBAL_FORESTER_ES_22A and src == CanBus.camera and len(dat) == 8:
+            self.CS.es_22a_raw = bytes(dat)
     return super().update(can_packets)
 
   @staticmethod

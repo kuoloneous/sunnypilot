@@ -24,6 +24,7 @@ class CarController(CarControllerBase, SnGCarController):
     self.cruise_button_prev = 0
     self.cruise_enabled_prev = False
     self.cruise_enabled_frame = -CANCEL_HOLDOFF_FRAMES
+    self.es_22a_counter = None
     self.steer_rate_counter = 0
 
     self.p = CarControllerParams(CP)
@@ -133,7 +134,8 @@ class CarController(CarControllerBase, SnGCarController):
           # not pressed. Once either ends, mirror EyeSight so we never claim an ended cruise state.
           force_active = bool(CC.longActive and CS.out.cruiseState.enabled and not CS.out.brakePressed)
           can_sends.append(subarucan.create_preglobal_es_brake(self.packer, CS.es_brake_msg, force_active, cruise_brake))
-          can_sends.append(subarucan.create_preglobal_es_status(self.packer, CS.es_status_msg, force_active, cruise_rpm))
+          can_sends.append(subarucan.create_preglobal_es_status(self.packer, CS.es_status_msg, force_active, cruise_rpm,
+                                                               brake_active=cruise_brake > 0))
         else:
           can_sends.append(subarucan.create_preglobal_es_distance(self.packer, cruise_button, CS.es_distance_msg))
 
@@ -150,6 +152,12 @@ class CarController(CarControllerBase, SnGCarController):
             self.CP.carFingerprint == CAR.SUBARU_FORESTER_PREGLOBAL and
             self.frame % 10 == 0):
           can_sends.append(subarucan.create_preglobal_es_static_1(self.frame // 10))
+
+          # Same for 0x22a: panda blocks the relay, we re-TX with continuing counters.
+          if self.es_22a_counter is None:
+            self.es_22a_counter = CS.es_22a_raw[0] if len(CS.es_22a_raw) == 8 else 0
+          can_sends.append(subarucan.create_preglobal_es_22a(CS.es_22a_raw, self.es_22a_counter))
+          self.es_22a_counter = (self.es_22a_counter + 1) & 0xFF
 
     else:
       if self.frame % 10 == 0:
