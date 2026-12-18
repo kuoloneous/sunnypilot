@@ -9,6 +9,8 @@
 
 #define MSG_SUBARU_PG_CruiseControl         0x144U
 #define MSG_SUBARU_PG_Throttle              0x140U
+#define MSG_SUBARU_PG_Engine                0x141U
+#define MSG_SUBARU_PG_G_Sensor              0xD0U
 #define MSG_SUBARU_PG_Wheel_Speeds          0xD4U
 #define MSG_SUBARU_PG_Brake_Pedal           0xD1U
 #define MSG_SUBARU_PG_ES_Brake              0x160U
@@ -230,8 +232,24 @@ static safety_config subaru_preglobal_init(uint16_t param) {
   return ret;
 }
 
+static bool subaru_preglobal_fwd_hook(int bus_num, int addr) {
+  bool block_msg = false;
+
+  // Experiment E1: block powertrain/motion feedback from car bus to EyeSight in long mode
+  // to test whether EyeSight supervises achieved torque/RPM/accel against its commands.
+  if (subaru_pg_longitudinal && (bus_num == (int)SUBARU_PG_MAIN_BUS)) {
+    const unsigned int uaddr = (unsigned int)addr;
+    if ((uaddr == MSG_SUBARU_PG_Throttle) || (uaddr == MSG_SUBARU_PG_Engine) || (uaddr == MSG_SUBARU_PG_G_Sensor)) {
+      block_msg = true;
+    }
+  }
+
+  return block_msg;
+}
+
 const safety_hooks subaru_preglobal_hooks = {
   .init = subaru_preglobal_init,
   .rx = subaru_preglobal_rx_hook,
   .tx = subaru_preglobal_tx_hook,
+  .fwd = subaru_preglobal_fwd_hook,
 };
