@@ -118,6 +118,10 @@ class CarController(CarControllerBase, SnGCarController):
           if CC.longActive and not CS.out.gasPressed:
             cruise_throttle = int(np.interp(actuators.accel, CarControllerParams.PG_THROTTLE_LOOKUP_BP, CarControllerParams.PG_THROTTLE_LOOKUP_V))
             cruise_brake = int(np.interp(actuators.accel, CarControllerParams.PG_BRAKE_LOOKUP_BP, CarControllerParams.PG_BRAKE_LOOKUP_V))
+            # Logged plant gain (decel per pressure) falls at low speed: route 0000003c undershot
+            # demand by ~0.4 m/s^2 below 12 m/s, and stock ratios at 5-10 m/s also exceed 1.
+            # Boost pressure at low speed only; mid/high speed lookup is stock-validated (~1.0-1.15x).
+            cruise_brake = int(round(cruise_brake * np.interp(CS.out.vEgo, [8.0, 14.0], [1.25, 1.0])))
             cruise_throttle = int(np.clip(cruise_throttle, CarControllerParams.PG_THROTTLE_INACTIVE, CarControllerParams.PG_THROTTLE_MAX))
             cruise_brake = int(np.clip(cruise_brake, 0, CarControllerParams.PG_BRAKE_MAX))
             if cruise_brake > 0:

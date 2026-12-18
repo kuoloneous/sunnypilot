@@ -330,3 +330,44 @@ class TestSubaruPreglobalBrakeConsistency:
         ci.apply(CC, structs.CarControlSP(), 0)
     assert counters == [5, 6]
     assert brake_seen["v"] is True
+
+  def test_low_speed_brake_pressure_boost(self):
+    # Plant gain falls below ~12 m/s (route 0000003c undershot demand there), so the
+    # controller scales lookup pressure up at low speed, unchanged at/above 14 m/s.
+    def brake_value_at(v_ego):
+      ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL, alpha_long=True)
+      seen = {}
+
+      def fake_brake(packer, msg, active, brake_value):
+        seen["v"] = brake_value
+        return (0, b"", 0)
+
+      ci.CS.out = structs.CarState()
+      ci.CS.out.cruiseState.enabled = True
+      ci.CS.out.cruiseState.available = True
+      ci.CS.out.vEgo = v_ego
+      ci.CS.ready = True
+      ci.CS.cruise_button = 0
+      ci.CS.es_distance_msg = defaultdict(int)
+      ci.CS.es_brake_msg = defaultdict(int)
+      ci.CS.es_status_msg = defaultdict(int)
+      ci.CS.es_dashstatus_raw = bytes(8)
+      ci.CS.es_22a_raw = bytes(8)
+
+      CC = structs.CarControl()
+      CC.longActive = True
+      CC.actuators.accel = -2.0  # lookup pressure 280
+      CC = CC.as_reader()
+      base = "opendbc.car.subaru.carcontroller.subarucan."
+      with patch(base + "create_preglobal_es_distance", lambda *a, **k: (0, b"", 0)), \
+           patch(base + "create_preglobal_es_brake", fake_brake), \
+           patch(base + "create_preglobal_es_status", lambda *a, **k: (0, b"", 0)), \
+           patch(base + "create_preglobal_es_dashstatus", lambda *a, **k: (0x163, b"\0" * 8, 0)), \
+           patch(base + "create_preglobal_es_static_1", lambda *a, **k: (0x325, b"\0" * 8, 0)), \
+           patch(base + "create_preglobal_es_22a", lambda *a, **k: (0x22A, b"\0" * 8, 0)):
+        for _ in range(6):
+          ci.apply(CC, structs.CarControlSP(), 0)
+      return seen["v"]
+
+    assert brake_value_at(20.0) == 280
+    assert brake_value_at(5.0) == 350
