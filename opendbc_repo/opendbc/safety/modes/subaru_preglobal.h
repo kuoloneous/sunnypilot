@@ -235,12 +235,13 @@ static safety_config subaru_preglobal_init(uint16_t param) {
 static bool subaru_preglobal_fwd_hook(int bus_num, int addr) {
   bool block_msg = false;
 
-  // Experiment E1b: block G_Sensor forwarding to the camera bus in long mode.
-  // E1 (0x140+0x141+0xD0) and E1a (0x141 alone) faulted EyeSight at standstill
-  // (~1 s after boot), so 0x141 is required; bisect the remaining addresses.
+  // Experiment E1c: block Throttle forwarding to the camera bus in long mode.
+  // E1a (0x141) and E1b (0xD0) each faulted EyeSight at standstill, so both are
+  // required; bisect completes with 0x140 alone. If it also faults, the block
+  // approach is dead and these channels must be synthesized instead.
   if (subaru_pg_longitudinal && (bus_num == (int)SUBARU_PG_MAIN_BUS)) {
     const unsigned int uaddr = (unsigned int)addr;
-    if (uaddr == MSG_SUBARU_PG_G_Sensor) {
+    if (uaddr == MSG_SUBARU_PG_Throttle) {
       block_msg = true;
     }
   }
