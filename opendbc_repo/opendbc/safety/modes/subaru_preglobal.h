@@ -9,8 +9,6 @@
 
 #define MSG_SUBARU_PG_CruiseControl         0x144U
 #define MSG_SUBARU_PG_Throttle              0x140U
-#define MSG_SUBARU_PG_Engine                0x141U
-#define MSG_SUBARU_PG_G_Sensor              0xD0U
 #define MSG_SUBARU_PG_Wheel_Speeds          0xD4U
 #define MSG_SUBARU_PG_Brake_Pedal           0xD1U
 #define MSG_SUBARU_PG_ES_Brake              0x160U
@@ -232,26 +230,8 @@ static safety_config subaru_preglobal_init(uint16_t param) {
   return ret;
 }
 
-static bool subaru_preglobal_fwd_hook(int bus_num, int addr) {
-  bool block_msg = false;
-
-  // Experiment E1c: block Throttle forwarding to the camera bus in long mode.
-  // E1a (0x141) and E1b (0xD0) each faulted EyeSight at standstill, so both are
-  // required; bisect completes with 0x140 alone. If it also faults, the block
-  // approach is dead and these channels must be synthesized instead.
-  if (subaru_pg_longitudinal && (bus_num == (int)SUBARU_PG_MAIN_BUS)) {
-    const unsigned int uaddr = (unsigned int)addr;
-    if (uaddr == MSG_SUBARU_PG_Throttle) {
-      block_msg = true;
-    }
-  }
-
-  return block_msg;
-}
-
 const safety_hooks subaru_preglobal_hooks = {
   .init = subaru_preglobal_init,
   .rx = subaru_preglobal_rx_hook,
   .tx = subaru_preglobal_tx_hook,
-  .fwd = subaru_preglobal_fwd_hook,
 };
