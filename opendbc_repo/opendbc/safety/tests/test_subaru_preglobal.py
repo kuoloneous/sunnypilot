@@ -179,6 +179,18 @@ class TestSubaruPreglobalForesterLongSafety(TestSubaruPreglobalForesterLkasButto
     self._rx(self._throttle_raw_msg(0, 40))
     self.assertTrue(self._tx(self._throttle_raw_msg(2, 40)))
 
+  def test_brake_pressed_follows_brake_type_pedal(self):
+    # Once Brake_Type is seen, brake_pressed follows its Brake_Pedal_On bit, so a 0xD1
+    # single-frame blip (pedal byte 1, bit 46 up) does not register as pressed.
+    self._rx(self._brake_type_msg(0, False))
+    self._rx(self._user_brake_msg(1))
+    self._rx(self._user_brake_msg(1))
+    self.assertFalse(self.safety.get_brake_pressed_prev())
+
+    self._rx(self._brake_type_msg(0, True))
+    self._rx(self._user_brake_msg(0))
+    self.assertTrue(self.safety.get_brake_pressed_prev())
+
   def test_throttle_relay_gas_tap(self):
     for _ in range(10):
       self._rx(self._throttle_raw_msg(0, 0))

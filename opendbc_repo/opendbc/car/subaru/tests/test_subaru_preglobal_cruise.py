@@ -212,6 +212,22 @@ class TestSubaruPreglobalEyesightFaultMask:
     assert roundtrip(1, False, False) == 0
     assert roundtrip(0, False, True) == 1
 
+  def test_es_distance_signal1_held_at_stock_engaged_value(self):
+    from opendbc.can import CANPacker, CANParser
+    from opendbc.car import Bus
+    from opendbc.car.subaru import subarucan
+    from opendbc.car.subaru.values import DBC
+
+    packer = CANPacker(DBC[CAR.SUBARU_FORESTER_PREGLOBAL][Bus.pt])
+    # EyeSight cycles Signal1 2/3 under our fiction; copying that pulses throttle authority.
+    # With a throttle spoof it is held at the stock engaged value, otherwise passed through.
+    for throttle, expected in ((1500, 2), (808, 2), (None, 3)):
+      msg = defaultdict(int, {"Signal1": 3})
+      addr, dat, bus = subarucan.create_preglobal_es_distance(packer, 0, msg, cruise_throttle=throttle)
+      parser = CANParser(DBC[CAR.SUBARU_FORESTER_PREGLOBAL][Bus.pt], [("ES_Distance", 0)], bus)
+      parser.update([(1, [(addr, dat, bus)])])
+      assert parser.vl["ES_Distance"]["Signal1"] == expected, throttle
+
   def test_signal2_speed_mode_hysteresis(self):
     ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL, alpha_long=True)
     seen = []
@@ -518,14 +534,25 @@ class TestSubaruPreglobalCameraRelay:
     braking[0] ^= 1 << 7
     for frame in (STOCK_BRAKE_TYPE, bytes(braking)):
       assert odd_parity(frame)
+      pedal_on = bool(frame[5] & (1 << 6))
       for cam in (False, True):
         addr, dat, bus = subarucan.create_preglobal_brake_type(frame, cam)
         assert (addr, bus, len(dat)) == (0xD3, 2, 7)
         assert bool(dat[5] & (1 << 2)) == cam
+        # Brake_Light follows the camera too, unless the driver's pedal is down
+        assert bool(dat[2] & (1 << 5)) == (cam or pedal_on)
         assert odd_parity(dat)
-        # only Brake_Cruise_On and the parity bit change
+        # only Brake_Cruise_On, Brake_Light and the parity bit change
         diff = int.from_bytes(dat, "little") ^ int.from_bytes(frame, "little")
-        assert diff & ~((1 << 42) | (1 << 7)) == 0
+        assert diff & ~((1 << 42) | (1 << 21) | (1 << 7)) == 0
+
+    # the driver's own pedal keeps the light on even when the camera is not braking
+    pedal_frame = bytearray(STOCK_BRAKE_TYPE)
+    pedal_frame[5] |= 1 << 6
+    _, dat, _ = subarucan.create_preglobal_brake_type(bytes(pedal_frame), False)
+    assert dat[2] & (1 << 5)
+    assert not dat[5] & (1 << 2)
+    assert odd_parity(dat)
 
   def test_throttle_gas_tap_only_with_pedal_up(self):
     from opendbc.car.subaru import subarucan

@@ -90,6 +90,12 @@ static bool subaru_pg_seen_throttle_pedal(uint8_t pedal) {
 static bool subaru_pg_lkas_button_valid = false;
 static bool subaru_pg_lkas_button_last = false;
 static bool subaru_pg_longitudinal = false;
+// The Brake_Pedal byte in 0xD1 blips to 1 for a single frame at brake apply/release
+// transitions under cruise braking. Brake_Type's Brake_Pedal_On (bit 46) is the brake
+// module's clean switch report, so once Brake_Type frames are seen (long mode) the
+// pressed state follows bit 46 instead of the 0xD1 byte.
+static bool subaru_pg_brake_type_seen = false;
+static bool subaru_pg_brake_pedal_on = false;
 
 static void subaru_preglobal_rx_hook(const CANPacket_t *msg) {
   if (msg->bus == SUBARU_PG_MAIN_BUS) {
@@ -119,10 +125,17 @@ static void subaru_preglobal_rx_hook(const CANPacket_t *msg) {
     }
 
     if (msg->addr == MSG_SUBARU_PG_Brake_Pedal) {
-      brake_pressed = ((GET_BYTES(msg, 0, 4) >> 16) & 0xFFU) > 0U;
+      if (subaru_pg_brake_type_seen) {
+        brake_pressed = subaru_pg_brake_pedal_on;
+      } else {
+        brake_pressed = ((GET_BYTES(msg, 0, 4) >> 16) & 0xFFU) > 0U;
+      }
     }
 
     if (msg->addr == MSG_SUBARU_PG_Brake_Type) {
+      subaru_pg_brake_type_seen = true;
+      subaru_pg_brake_pedal_on = GET_BIT(msg, 46U);
+      brake_pressed = subaru_pg_brake_pedal_on;
       subaru_pg_brake_pedal_history[subaru_pg_brake_pedal_idx] = GET_BIT(msg, 46U);
       subaru_pg_brake_pedal_idx = (subaru_pg_brake_pedal_idx + 1U) % SUBARU_PG_PEDAL_HISTORY_LEN;
     }
@@ -245,6 +258,8 @@ static safety_config subaru_preglobal_init(uint16_t param) {
   subaru_common_init();
   subaru_pg_lkas_button_valid = false;
   subaru_pg_lkas_button_last = false;
+  subaru_pg_brake_type_seen = false;
+  subaru_pg_brake_pedal_on = false;
   for (uint8_t i = 0U; i < SUBARU_PG_PEDAL_HISTORY_LEN; i++) {
     subaru_pg_brake_pedal_history[i] = false;
     subaru_pg_throttle_pedal_history[i] = 0U;

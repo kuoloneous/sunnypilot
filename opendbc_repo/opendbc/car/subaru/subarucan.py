@@ -331,6 +331,11 @@ def create_preglobal_es_distance(packer, cruise_button, es_distance_msg, cruise_
     # cancels cruise when it disagrees with speed (0 at 8.4 m/s, 1 while braking at 13+ m/s).
     values["Signal2"] = int(bool(low_speed_mode))
     values["Car_Follow"] = int(bool(lead_visible))
+    # Signal1 is 2 on essentially every stock engaged frame. EyeSight cycles it 2/3 under our
+    # fiction, because the throttle feedback it sees is ours, not its command; copying that
+    # toggling pulses the car's throttle authority while our Cruise_Throttle is steady
+    # (route 00000047). Hold it at the stock engaged value.
+    values["Signal1"] = 2
   values["Checksum"] = subaru_preglobal_checksum(packer, values, "ES_Distance")
 
   return packer.make_can_msg("ES_Distance", CanBus.main, values)
@@ -432,14 +437,21 @@ def create_preglobal_es_22a(es_22a_raw: bytes, counter: int):
 def create_preglobal_brake_type(brake_type_raw: bytes, cam_brake_active: bool):
   """The car's Brake_Type (0xD3) for the camera, saying the camera's own cruise brake request.
 
-  EyeSight faults ~0.5 s after Brake_Cruise_On (bit 42) stops following its ES_Brake. Everything
-  else is the car's frame, counter included. The frame keeps odd parity in bit 7.
+  EyeSight faults ~0.5 s after Brake_Cruise_On (bit 42) stops following its ES_Brake, and ~1 s
+  after Brake_Light (bit 21) comes on while its ES_Brake is inactive and the pedal is up
+  (route 00000047: light on at 89.57 s, fault at 90.64 s). So the light bit also follows the
+  camera, unless the driver's own pedal is down. Everything else is the car's frame, counter
+  included. The frame keeps odd parity in bit 7.
   """
   dat = bytearray(brake_type_raw)
   if cam_brake_active:
     dat[5] |= 1 << 2
   else:
     dat[5] &= ~(1 << 2)
+  if cam_brake_active or dat[5] & (1 << 6):
+    dat[2] |= 1 << 5
+  else:
+    dat[2] &= ~(1 << 5)
   if int.from_bytes(dat, "little").bit_count() % 2 == 0:
     dat[0] ^= 1 << 7
   return 0xD3, bytes(dat), CanBus.camera

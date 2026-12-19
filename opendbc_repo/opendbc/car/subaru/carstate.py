@@ -38,7 +38,10 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
     throttle_msg = cp.vl["Throttle"] if not (self.CP.flags & SubaruFlags.HYBRID) else cp_alt.vl["Throttle_Hybrid"]
     ret.gasPressed = throttle_msg["Throttle_Pedal"] > 1e-5
     if self.CP.flags & SubaruFlags.PREGLOBAL:
-      ret.brakePressed = cp.vl["Brake_Pedal"]["Brake_Pedal"] > 0
+      # Brake_Pedal_On (Brake_Type bit 46) is the brake module's switch report. The Brake_Pedal
+      # byte in 0xD1 blips to 1 for a single frame at brake apply/release transitions under
+      # cruise braking (routes 00000046/47), which reads as a driver brake press and disengages.
+      ret.brakePressed = cp.vl["Brake_Type"]["Brake_Pedal_On"] > 0
     else:
       cp_brakes = cp_alt if self.CP.flags & SubaruFlags.GLOBAL_GEN2 else cp
       ret.brakePressed = cp_brakes.vl["Brake_Status"]["Brake"] == 1
