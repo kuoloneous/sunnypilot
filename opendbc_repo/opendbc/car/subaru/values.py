@@ -59,14 +59,18 @@ class CarControllerParams:
   BRAKE_LOOKUP_V = [BRAKE_MAX, BRAKE_MIN]
 
   # Pre-global Forester EyeSight. 808 is no power.
-  # Speed-dependent throttle hold and gain from stock Forester ACC measurements (mpurnell1):
-  # a flat 2500 hold over-commanded ~680 counts at low speed (route 0000004c launched at 2.9 m/s^2
-  # on a 1.0 m/s^2 request, winding ki negative and causing a sag).
+  # Speed-dependent throttle hold and gain. Base tables from stock Forester ACC
+  # measurements (mpurnell1, 2021 2.5 NA); the >=20 m/s hold points are blended
+  # toward this car's own FA20DIT measurements from the stock route 0000002f
+  # (e.g. 2361 counts at 29 m/s vs 2765 NA). RPM hold measured within ~150 of the
+  # NA table everywhere, so it is kept. A flat 2500 hold over-commanded ~680 counts
+  # at low speed (route 0000004c launched at 2.9 m/s^2 on a 1.0 m/s^2 request,
+  # winding ki negative and causing a sag).
   PG_THROTTLE_INACTIVE = 808
   PG_THROTTLE_MAX = 4000
   PG_BRAKE_MAX = 450
   PG_THROTTLE_HOLD_BP = [0.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0, 28.0, 30.0, 32.0, 34.0, 36.0, 38.0]
-  PG_THROTTLE_HOLD_V = [1818, 1876, 1958, 1980, 2119, 2157, 2267, 2467, 2608, 2636, 2701, 2765, 2883, 2999, 3142, 3203, 3216]
+  PG_THROTTLE_HOLD_V = [1818, 1876, 2020, 2100, 2220, 2350, 2430, 2460, 2490, 2540, 2600, 2620, 2680, 2850, 3000, 3100, 3150]
   PG_THROTTLE_GAIN_BP = [3.0, 5.5, 8.0, 11.0, 15.5, 21.5]
   PG_THROTTLE_GAIN_V = [480, 615, 600, 895, 650, 780]
   PG_THROTTLE_DECEL_FLOOR = 0.5  # m/s^2 below 0 where throttle reaches PG_THROTTLE_INACTIVE
