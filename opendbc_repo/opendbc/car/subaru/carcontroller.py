@@ -25,6 +25,8 @@ class CarController(CarControllerBase, SnGCarController):
     self.cruise_enabled_prev = False
     self.cruise_enabled_frame = -CANCEL_HOLDOFF_FRAMES
     self.es_22a_counter = None
+    self.pg_brake_last = 0
+    self.pg_low_speed_mode = False
     self.steer_rate_counter = 0
 
     self.p = CarControllerParams(CP)
@@ -125,22 +127,34 @@ class CarController(CarControllerBase, SnGCarController):
             cruise_throttle = int(np.clip(cruise_throttle, CarControllerParams.PG_THROTTLE_INACTIVE, CarControllerParams.PG_THROTTLE_MAX))
             cruise_brake = int(np.clip(cruise_brake, 0, CarControllerParams.PG_BRAKE_MAX))
             # The brake lookup is zero for accel > -0.4, so gentle-follow demand (~-0.35)
-            # left the fiction at throttle ~1100-1500 with no brake pressure and Signal2=0.
-            # Dwelling in that state made the ECU cancel cruise (route 0000003f drops at
-            # TX throttle ~1135). Floor the pressure so the fiction is a stock-like gentle
-            # brake (throttle inactive, following claimed) in that band.
+            # left the fiction at throttle ~1100-1500 with no brake pressure. Route
+            # 0000003f dropped cruise while dwelling there; floor the pressure so that band
+            # is a gentle brake with throttle inactive instead.
             if actuators.accel < -0.3 and cruise_brake == 0:
               cruise_brake = 25
+            # Stock never steps pressure: every brake onset starts at 5-8 and rises at most
+            # ~550/s. Match that so the first frame is never a 0 -> 25+ jump.
+            brake_limit = 8 if self.pg_brake_last == 0 else self.pg_brake_last + 25
+            cruise_brake = min(cruise_brake, brake_limit)
             if cruise_brake > 0:
               cruise_throttle = CarControllerParams.PG_THROTTLE_INACTIVE
           else:
             # 808 is what EyeSight holds with cruise off. Gas override keeps the driver's pedal.
             cruise_throttle = CarControllerParams.PG_THROTTLE_INACTIVE
             cruise_brake = 0
+          self.pg_brake_last = cruise_brake
           cruise_rpm = int(np.clip(CS.es_status_msg.get("Cruise_RPM", 0), 0, 4000))
 
+          # Stock Signal2 switches between 11.3 and 11.6 m/s
+          if CS.out.vEgo < 11.4:
+            self.pg_low_speed_mode = True
+          elif CS.out.vEgo > 11.55:
+            self.pg_low_speed_mode = False
+
           can_sends.append(subarucan.create_preglobal_es_distance(self.packer, cruise_button, CS.es_distance_msg,
-                                                                  cruise_throttle, cruise_brake > 0))
+                                                                  cruise_throttle, cruise_brake > 0,
+                                                                  low_speed_mode=self.pg_low_speed_mode,
+                                                                  lead_visible=hud_control.leadVisible))
           # Only force Cruise_Activated while the car itself still has cruise on and the brake is
           # not pressed. Once either ends, mirror EyeSight so we never claim an ended cruise state.
           force_active = bool(CC.longActive and CS.out.cruiseState.enabled and not CS.out.brakePressed)

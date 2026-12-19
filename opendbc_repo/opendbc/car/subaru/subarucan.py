@@ -299,7 +299,8 @@ def create_preglobal_steering_control(packer, frame, apply_torque, steer_req):
   return packer.make_can_msg("ES_LKAS", CanBus.main, values)
 
 
-def create_preglobal_es_distance(packer, cruise_button, es_distance_msg, cruise_throttle=None, brake_active=None):
+def create_preglobal_es_distance(packer, cruise_button, es_distance_msg, cruise_throttle=None, brake_active=None,
+                                 low_speed_mode=False, lead_visible=False):
   values = {s: es_distance_msg[s] for s in [
     "Cruise_Throttle",
     "Signal1",
@@ -325,16 +326,11 @@ def create_preglobal_es_distance(packer, cruise_button, es_distance_msg, cruise_
     values["Cruise_Throttle"] = int(cruise_throttle)
     values["Cruise_Brake_Active"] = int(bool(brake_active))
     values["Cruise_Fault"] = 0
-    # Signal2 is EyeSight's cruise-mode enum: 0 = conventional, 1 = ACC following,
-    # 2/3 = fault/off values it flips to when it faults. The car drops cruise on the
-    # fault values at any speed, and below ~30 km/h it also requires following mode
-    # (stock low-speed braking is always Signal2=1 with Car_Follow=1). While we brake
-    # for the planner's lead, claim following; otherwise conventional.
-    values["Signal2"] = int(bool(brake_active))
-    # Faulted EyeSight freezes Car_Follow at 0, but stock only brakes to a stop with
-    # Car_Follow=1; the car cancels cruise at low speed (~30 km/h) when braking
-    # without it. While we brake, claim following.
-    values["Car_Follow"] = int(values["Car_Follow"]) or int(bool(brake_active))
+    # Signal2 is a speed-mode flag while cruise is engaged: stock is 1 below ~11.45 m/s and
+    # 0 above, independent of lead or braking (2/3 only appear once cruise is off). The car
+    # cancels cruise when it disagrees with speed (0 at 8.4 m/s, 1 while braking at 13+ m/s).
+    values["Signal2"] = int(bool(low_speed_mode))
+    values["Car_Follow"] = int(bool(lead_visible))
   values["Checksum"] = subaru_preglobal_checksum(packer, values, "ES_Distance")
 
   return packer.make_can_msg("ES_Distance", CanBus.main, values)

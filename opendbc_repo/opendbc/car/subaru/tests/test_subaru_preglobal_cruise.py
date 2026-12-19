@@ -172,23 +172,25 @@ class TestSubaruPreglobalEyesightFaultMask:
 
     packer = CANPacker(DBC[CAR.SUBARU_FORESTER_PREGLOBAL][Bus.pt])
 
-    def roundtrip(signal2, cruise_throttle, brake_active=False):
+    def roundtrip(signal2, cruise_throttle, brake_active=False, low_speed_mode=False):
       msg = defaultdict(int)
       msg["Signal2"] = signal2
       msg["Cruise_Fault"] = 1
-      addr, dat, bus = subarucan.create_preglobal_es_distance(packer, 0, msg, cruise_throttle=cruise_throttle, brake_active=brake_active)
+      addr, dat, bus = subarucan.create_preglobal_es_distance(packer, 0, msg, cruise_throttle=cruise_throttle,
+                                                              brake_active=brake_active, low_speed_mode=low_speed_mode)
       parser = CANParser(DBC[CAR.SUBARU_FORESTER_PREGLOBAL][Bus.pt], [("ES_Distance", 0)], bus)
       parser.update([(1, [(addr, dat, bus)])])
       return parser.vl["ES_Distance"]["Signal2"], parser.vl["ES_Distance"]["Cruise_Fault"]
 
-    # EyeSight fault flips Signal2 to 2/3; while we spoof throttle it must read a healthy
-    # mode: conventional (0) when not braking, ACC following (1) while braking
+    # Signal2 follows speed mode only: braking at speed (routes 00000040/41) must stay 0
     assert roundtrip(2, 900) == (0, 0)
-    assert roundtrip(3, 808, brake_active=True) == (1, 0)
+    assert roundtrip(3, 808, brake_active=True) == (0, 0)
+    assert roundtrip(0, 808, brake_active=True, low_speed_mode=True) == (1, 0)
+    assert roundtrip(0, 1500, low_speed_mode=True) == (1, 0)
     # Without a throttle spoof the stock value passes through untouched
     assert roundtrip(2, None) == (2, 1)
 
-  def test_es_distance_car_follow_claimed_while_braking(self):
+  def test_es_distance_car_follow_tracks_lead(self):
     from opendbc.can import CANPacker, CANParser
     from opendbc.car import Bus
     from opendbc.car.subaru import subarucan
@@ -196,18 +198,53 @@ class TestSubaruPreglobalEyesightFaultMask:
 
     packer = CANPacker(DBC[CAR.SUBARU_FORESTER_PREGLOBAL][Bus.pt])
 
-    def roundtrip(car_follow, brake_active):
+    def roundtrip(car_follow, brake_active, lead_visible):
       msg = defaultdict(int)
       msg["Car_Follow"] = car_follow
-      addr, dat, bus = subarucan.create_preglobal_es_distance(packer, 0, msg, cruise_throttle=808, brake_active=brake_active)
+      addr, dat, bus = subarucan.create_preglobal_es_distance(packer, 0, msg, cruise_throttle=808, brake_active=brake_active,
+                                                              lead_visible=lead_visible)
       parser = CANParser(DBC[CAR.SUBARU_FORESTER_PREGLOBAL][Bus.pt], [("ES_Distance", 0)], bus)
       parser.update([(1, [(addr, dat, bus)])])
       return parser.vl["ES_Distance"]["Car_Follow"]
 
-    # Faulted EyeSight freezes Car_Follow=0; while we brake the fiction must claim following
-    assert roundtrip(0, True) == 1
-    assert roundtrip(0, False) == 0
-    assert roundtrip(1, False) == 1
+    # Braking alone never claims following; only openpilot's lead does
+    assert roundtrip(0, True, False) == 0
+    assert roundtrip(1, False, False) == 0
+    assert roundtrip(0, False, True) == 1
+
+  def test_signal2_speed_mode_hysteresis(self):
+    ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL, alpha_long=True)
+    seen = []
+
+    def fake_distance(packer, cruise_button, msg, cruise_throttle=None, brake_active=None, low_speed_mode=False, lead_visible=False):
+      seen.append(low_speed_mode)
+      return (0, b"", 0)
+
+    ci.CS.out = structs.CarState()
+    ci.CS.out.cruiseState.enabled = True
+    ci.CS.out.cruiseState.available = True
+    ci.CS.ready = True
+    ci.CS.cruise_button = 0
+    ci.CS.es_distance_msg = defaultdict(int)
+    ci.CS.es_brake_msg = defaultdict(int)
+    ci.CS.es_status_msg = defaultdict(int)
+    ci.CS.es_dashstatus_raw = bytes(8)
+    ci.CS.es_22a_raw = bytes(8)
+    CC = structs.CarControl()
+    CC.longActive = True
+    CC = CC.as_reader()
+    base = "opendbc.car.subaru.carcontroller.subarucan."
+    with patch(base + "create_preglobal_es_distance", fake_distance), \
+         patch(base + "create_preglobal_es_brake", lambda *a, **k: (0, b"", 0)), \
+         patch(base + "create_preglobal_es_status", lambda *a, **k: (0, b"", 0)), \
+         patch(base + "create_preglobal_es_dashstatus", lambda *a, **k: (0x163, b"\0" * 8, 0)), \
+         patch(base + "create_preglobal_es_static_1", lambda *a, **k: (0x325, b"\0" * 8, 0)), \
+         patch(base + "create_preglobal_es_22a", lambda *a, **k: (0x22A, b"\0" * 8, 0)):
+      for v in (20.0, 11.5, 11.3, 11.5, 11.6, 11.5):
+        ci.CS.out.vEgo = v
+        for _ in range(5):
+          ci.apply(CC, structs.CarControlSP(), 0)
+    assert seen == [False, False, True, True, False, False]
 
   def test_es_static_1_healthy_layout(self):
     from opendbc.car.subaru import subarucan
@@ -367,23 +404,61 @@ class TestSubaruPreglobalBrakeConsistency:
            patch(base + "create_preglobal_es_dashstatus", lambda *a, **k: (0x163, b"\0" * 8, 0)), \
            patch(base + "create_preglobal_es_static_1", lambda *a, **k: (0x325, b"\0" * 8, 0)), \
            patch(base + "create_preglobal_es_22a", lambda *a, **k: (0x22A, b"\0" * 8, 0)):
-        for _ in range(6):
+        for _ in range(100):  # past the onset ramp
           ci.apply(CC, structs.CarControlSP(), 0)
       return seen["v"]
 
     assert brake_value_at(20.0) == 280
     assert brake_value_at(5.0) == 350
 
+  def test_brake_pressure_onset_ramps_like_stock(self):
+    # Routes 00000040/41: a 0 -> 25 first frame preceded the ECU cancelling cruise.
+    # Stock onsets start at 5-8 and never rise faster than ~550/s.
+    ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL, alpha_long=True)
+    sent = []
+
+    def fake_brake(packer, msg, active, brake_value):
+      sent.append(brake_value)
+      return (0, b"", 0)
+
+    ci.CS.out = structs.CarState()
+    ci.CS.out.cruiseState.enabled = True
+    ci.CS.out.cruiseState.available = True
+    ci.CS.out.vEgo = 20.0
+    ci.CS.ready = True
+    ci.CS.cruise_button = 0
+    ci.CS.es_distance_msg = defaultdict(int)
+    ci.CS.es_brake_msg = defaultdict(int)
+    ci.CS.es_status_msg = defaultdict(int)
+    ci.CS.es_dashstatus_raw = bytes(8)
+    ci.CS.es_22a_raw = bytes(8)
+    CC = structs.CarControl()
+    CC.longActive = True
+    CC.actuators.accel = -3.5
+    CC = CC.as_reader()
+    base = "opendbc.car.subaru.carcontroller.subarucan."
+    with patch(base + "create_preglobal_es_distance", lambda *a, **k: (0, b"", 0)), \
+         patch(base + "create_preglobal_es_brake", fake_brake), \
+         patch(base + "create_preglobal_es_status", lambda *a, **k: (0, b"", 0)), \
+         patch(base + "create_preglobal_es_dashstatus", lambda *a, **k: (0x163, b"\0" * 8, 0)), \
+         patch(base + "create_preglobal_es_static_1", lambda *a, **k: (0x325, b"\0" * 8, 0)), \
+         patch(base + "create_preglobal_es_22a", lambda *a, **k: (0x22A, b"\0" * 8, 0)):
+      for _ in range(120):
+        ci.apply(CC, structs.CarControlSP(), 0)
+    assert sent[0] == 8
+    assert all(b - a <= 25 for a, b in zip(sent, sent[1:]))
+    assert sent[-1] == 450
+
   def test_gentle_follow_demand_claims_brake(self):
     # Route 0000003f: gentle-follow demand (~-0.35) dwelled at TX throttle ~1135 with zero
     # brake pressure (brake lookup deadband above -0.4) and the ECU cancelled cruise.
-    # The controller floors brake pressure below -0.3 so the fiction is throttle-inactive
-    # with following claimed, like stock gentle braking.
+    # The controller floors brake pressure below -0.3 so that band is a gentle brake
+    # with throttle inactive.
     def fiction_at(accel):
       ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL, alpha_long=True)
       seen = {}
 
-      def fake_distance(packer, cruise_button, msg, cruise_throttle=None, brake_active=None):
+      def fake_distance(packer, cruise_button, msg, cruise_throttle=None, brake_active=None, **kwargs):
         seen["thr"] = cruise_throttle
         seen["brake"] = brake_active
         return (0, b"", 0)
