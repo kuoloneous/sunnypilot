@@ -1,6 +1,8 @@
+import math
 import numpy as np
 from opendbc.can import CANPacker
-from opendbc.car import Bus, make_tester_present_msg
+from opendbc.car import ACCELERATION_DUE_TO_GRAVITY, Bus, DT_CTRL, make_tester_present_msg
+from opendbc.car.common.filter_simple import FirstOrderFilter
 from opendbc.car.lateral import apply_driver_steer_torque_limits, common_fault_avoidance
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.subaru import subarucan
@@ -15,6 +17,7 @@ MAX_STEER_RATE_FRAMES = 7  # tx control frames needed before torque can be cut
 CANCEL_HOLDOFF_FRAMES = 15  # 150 ms. Don't cancel cruise right after the driver engages it
 PG_GAS_TAP_PEDAL = 5  # raw Throttle_Pedal; the camera starts releasing its standstill hold at 2
 PG_GAS_TAP_MAX_FRAMES = 200  # 2 s
+PG_GRADE_FF_MAX = 1.5  # m/s^2
 
 
 class CarController(CarControllerBase, SnGCarController):
@@ -32,6 +35,8 @@ class CarController(CarControllerBase, SnGCarController):
     self.pg_leaving_hold = False
     self.pg_gas_tap_frames = 0
     self.pg_low_speed_mode = False
+    # Raw pitch is noisy enough to chatter the throttle; grade changes slowly.
+    self.pg_pitch = FirstOrderFilter(0.0, 0.5, DT_CTRL)
     self.steer_rate_counter = 0
 
     self.p = CarControllerParams(CP)
@@ -45,6 +50,10 @@ class CarController(CarControllerBase, SnGCarController):
     if CS.out.cruiseState.enabled and not self.cruise_enabled_prev:
       self.cruise_enabled_frame = self.frame
     self.cruise_enabled_prev = CS.out.cruiseState.enabled
+
+    # Every cycle, so the filter has converged by the time long engages.
+    if len(CC.orientationNED) == 3:
+      self.pg_pitch.update(CC.orientationNED[1])
 
     can_sends = []
 
@@ -134,19 +143,24 @@ class CarController(CarControllerBase, SnGCarController):
 
         if self.CP.openpilotLongitudinalControl:
           if CC.longActive and not CS.out.gasPressed:
-            cruise_throttle = int(np.interp(actuators.accel, CarControllerParams.PG_THROTTLE_LOOKUP_BP, CarControllerParams.PG_THROTTLE_LOOKUP_V))
-            cruise_brake = int(np.interp(actuators.accel, CarControllerParams.PG_BRAKE_LOOKUP_BP, CarControllerParams.PG_BRAKE_LOOKUP_V))
-            # Logged plant gain (decel per pressure) falls at low speed: route 0000003c undershot
-            # demand by ~0.4 m/s^2 below 12 m/s, and stock ratios at 5-10 m/s also exceed 1.
-            # Boost pressure at low speed only; mid/high speed lookup is stock-validated (~1.0-1.15x).
-            cruise_brake = int(round(cruise_brake * np.interp(CS.out.vEgo, [8.0, 14.0], [1.25, 1.0])))
+            # The lookups are for flat ground. Route 0000004a: on a ~4 deg climb a -0.45
+            # request was sent as a light brake and gravity made it -1.2 to -1.8, down to
+            # a stop. Pitch is positive uphill, where the car needs more drive.
+            accel_grade = float(np.clip(math.sin(self.pg_pitch.x) * ACCELERATION_DUE_TO_GRAVITY,
+                                        -PG_GRADE_FF_MAX, PG_GRADE_FF_MAX))
+            # Stopped, grade may only add brake: easing the hold uphill risks a rollback.
+            if CS.out.standstill:
+              accel_grade = min(accel_grade, 0.0)
+            accel_ff = actuators.accel + accel_grade
+            cruise_throttle = int(np.interp(accel_ff, CarControllerParams.PG_THROTTLE_LOOKUP_BP, CarControllerParams.PG_THROTTLE_LOOKUP_V))
+            cruise_brake = int(np.interp(accel_ff, CarControllerParams.PG_BRAKE_LOOKUP_BP, CarControllerParams.PG_BRAKE_LOOKUP_V))
             cruise_throttle = int(np.clip(cruise_throttle, CarControllerParams.PG_THROTTLE_INACTIVE, CarControllerParams.PG_THROTTLE_MAX))
             cruise_brake = int(np.clip(cruise_brake, 0, CarControllerParams.PG_BRAKE_MAX))
             # The brake lookup is zero for accel > -0.4, so gentle-follow demand (~-0.35)
             # left the fiction at throttle ~1100-1500 with no brake pressure. Route
             # 0000003f dropped cruise while dwelling there; floor the pressure so that band
             # is a gentle brake with throttle inactive instead.
-            if actuators.accel < -0.3 and cruise_brake == 0:
+            if accel_ff < -0.3 and cruise_brake == 0:
               cruise_brake = 25
             # Stock never steps pressure: every brake onset starts at 5-8 and rises at most
             # ~550/s. Match that so the first frame is never a 0 -> 25+ jump.

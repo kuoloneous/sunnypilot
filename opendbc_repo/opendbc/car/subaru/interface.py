@@ -130,6 +130,13 @@ class CarInterface(CarInterfaceBase):
     if ret.openpilotLongitudinalControl:
       ret.safetyConfigs[0].safetyParam |= SubaruSafetyFlags.LONG.value
 
+    if ret.openpilotLongitudinalControl and candidate == CAR.SUBARU_FORESTER_PREGLOBAL:
+      # Raw throttle/brake counts with no car-side feedback: without ki any lookup error is a
+      # permanent offset. Route 0000004a correlates request to achieved accel best at 0.5-1.0 s.
+      ret.longitudinalActuatorDelay = 0.6
+      ret.longitudinalTuning.kiBP = [0., 5., 35.]
+      ret.longitudinalTuning.kiV = [0.25, 0.25, 0.2]
+
     return ret
 
   @staticmethod

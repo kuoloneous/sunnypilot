@@ -1,6 +1,8 @@
 from collections import defaultdict
 from unittest.mock import patch
 
+import pytest
+
 from opendbc.car import structs
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.subaru.carcontroller import CANCEL_HOLDOFF_FRAMES
@@ -416,46 +418,80 @@ class TestSubaruPreglobalBrakeConsistency:
     assert counters == [5, 6]
     assert brake_seen["v"] is True
 
-  def test_low_speed_brake_pressure_boost(self):
-    # Plant gain falls below ~12 m/s (route 0000003c undershot demand there), so the
-    # controller scales lookup pressure up at low speed, unchanged at/above 14 m/s.
-    def brake_value_at(v_ego):
-      ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL, alpha_long=True)
-      seen = {}
+  @staticmethod
+  def long_cmd_at(v_ego, accel, pitch=0.0, standstill=False):
+    """Settled (brake pressure, throttle) for a steady request."""
+    ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL, alpha_long=True)
+    seen = {}
 
-      def fake_brake(packer, msg, active, brake_value):
-        seen["v"] = brake_value
-        return (0, b"", 0)
+    def fake_brake(packer, msg, active, brake_value):
+      seen["brake"] = brake_value
+      return (0, b"", 0)
 
-      ci.CS.out = structs.CarState()
-      ci.CS.out.cruiseState.enabled = True
-      ci.CS.out.cruiseState.available = True
-      ci.CS.out.vEgo = v_ego
-      ci.CS.ready = True
-      ci.CS.cruise_button = 0
-      ci.CS.es_distance_msg = defaultdict(int)
-      ci.CS.es_brake_msg = defaultdict(int)
-      ci.CS.es_status_msg = defaultdict(int)
-      ci.CS.es_dashstatus_raw = bytes(8)
-      ci.CS.es_22a_raw = bytes(8)
+    def fake_distance(packer, cruise_button, msg, cruise_throttle=None, *a, **k):
+      seen["throttle"] = cruise_throttle
+      return (0, b"", 0)
 
-      CC = structs.CarControl()
-      CC.longActive = True
-      CC.actuators.accel = -2.0  # lookup pressure 280
-      CC = CC.as_reader()
-      base = "opendbc.car.subaru.carcontroller.subarucan."
-      with patch(base + "create_preglobal_es_distance", lambda *a, **k: (0, b"", 0)), \
-           patch(base + "create_preglobal_es_brake", fake_brake), \
-           patch(base + "create_preglobal_es_status", lambda *a, **k: (0, b"", 0)), \
-           patch(base + "create_preglobal_es_dashstatus", lambda *a, **k: (0x163, b"\0" * 8, 0)), \
-           patch(base + "create_preglobal_es_static_1", lambda *a, **k: (0x325, b"\0" * 8, 0)), \
-           patch(base + "create_preglobal_es_22a", lambda *a, **k: (0x22A, b"\0" * 8, 0)):
-        for _ in range(100):  # past the onset ramp
-          ci.apply(CC, structs.CarControlSP(), 0)
-      return seen["v"]
+    ci.CS.out = structs.CarState()
+    ci.CS.out.cruiseState.enabled = True
+    ci.CS.out.cruiseState.available = True
+    ci.CS.out.vEgo = v_ego
+    ci.CS.out.standstill = standstill
+    ci.CS.ready = True
+    ci.CS.cruise_button = 0
+    ci.CS.es_distance_msg = defaultdict(int)
+    ci.CS.es_brake_msg = defaultdict(int)
+    ci.CS.es_status_msg = defaultdict(int)
+    ci.CS.es_dashstatus_raw = bytes(8)
+    ci.CS.es_22a_raw = bytes(8)
 
-    assert brake_value_at(20.0) == 280
-    assert brake_value_at(5.0) == 350
+    CC = structs.CarControl()
+    CC.longActive = True
+    CC.actuators.accel = accel
+    CC.orientationNED = [0.0, pitch, 0.0]
+    CC = CC.as_reader()
+    base = "opendbc.car.subaru.carcontroller.subarucan."
+    with patch(base + "create_preglobal_es_distance", fake_distance), \
+         patch(base + "create_preglobal_es_brake", fake_brake), \
+         patch(base + "create_preglobal_es_status", lambda *a, **k: (0, b"", 0)), \
+         patch(base + "create_preglobal_es_dashstatus", lambda *a, **k: (0x163, b"\0" * 8, 0)), \
+         patch(base + "create_preglobal_es_static_1", lambda *a, **k: (0x325, b"\0" * 8, 0)), \
+         patch(base + "create_preglobal_es_22a", lambda *a, **k: (0x22A, b"\0" * 8, 0)):
+      for _ in range(500):  # past the onset ramp and the pitch filter
+        ci.apply(CC, structs.CarControlSP(), 0)
+    return seen["brake"], seen["throttle"]
+
+  def test_no_low_speed_brake_pressure_boost(self):
+    # Route 0000004a: the old x1.25 below 8 m/s overbraked a stop behind a lead by ~40%.
+    assert self.long_cmd_at(20.0, -2.0) == (280, 808)
+    assert self.long_cmd_at(5.0, -2.0) == (280, 808)
+
+  def test_uphill_gentle_decel_is_drive_not_brake(self):
+    # Route 0000004a: -0.45 on a ~4 deg climb was braked to a stop.
+    flat_brake, _ = self.long_cmd_at(15.0, -0.45)
+    up_brake, up_throttle = self.long_cmd_at(15.0, -0.45, pitch=0.07)
+    assert flat_brake > 0
+    assert up_brake == 0
+    assert up_throttle > 808
+
+  def test_downhill_adds_brake(self):
+    flat_brake, _ = self.long_cmd_at(15.0, -1.0)
+    down_brake, _ = self.long_cmd_at(15.0, -1.0, pitch=-0.07)
+    assert down_brake > flat_brake
+
+  def test_grade_never_eases_standstill_hold(self):
+    flat_brake, _ = self.long_cmd_at(0.0, -2.0, standstill=True)
+    up_brake, _ = self.long_cmd_at(0.0, -2.0, pitch=0.15, standstill=True)
+    down_brake, _ = self.long_cmd_at(0.0, -2.0, pitch=-0.07, standstill=True)
+    assert up_brake == flat_brake
+    assert down_brake > flat_brake
+
+  def test_forester_long_closes_the_loop(self):
+    ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL, alpha_long=True)
+    assert ci.CP.longitudinalActuatorDelay == pytest.approx(0.6)
+    assert list(ci.CP.longitudinalTuning.kiV) == pytest.approx([0.25, 0.25, 0.2])
+    ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL)
+    assert list(ci.CP.longitudinalTuning.kiV) == [0.0]
 
   def test_brake_pressure_onset_ramps_like_stock(self):
     # Routes 00000040/41: a 0 -> 25 first frame preceded the ECU cancelling cruise.
