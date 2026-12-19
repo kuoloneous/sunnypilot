@@ -23,8 +23,6 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
     self.es_dashstatus_raw = b""
     # Raw cam 0x22a (Forester) so long mode can re-TX it with continuing counters.
     self.es_22a_raw = b""
-    # Raw bus-0 Brake_Type (0xD3, 7 bytes) so long mode can mirror ES_Brake onto bus 2.
-    self.brake_type_raw = b""
     self.es_brake_msg: dict = {}
     self.es_status_msg: dict = {}
 

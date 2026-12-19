@@ -422,16 +422,3 @@ class TestSubaruPreglobalBrakeConsistency:
     assert thr > 808 and brake is False
     thr, brake = fiction_at(0.3)
     assert thr > 808 and brake is False
-
-  def test_preglobal_brake_type_mirrors_eyesight_brake(self):
-    from opendbc.car.subaru import subarucan
-    raw_off = bytes.fromhex("0005c00f902333")
-    raw_on = bytes.fromhex("0005c00fc8273f")
-    addr, dat, bus = subarucan.create_preglobal_brake_type(raw_on, False)
-    assert addr == 0xD3 and bus == 2 and len(dat) == 7
-    assert (dat[5] >> 2) & 1 == 0
-    assert dat[:5] == raw_on[:5] and dat[6] == raw_on[6]
-
-    _, dat2, _ = subarucan.create_preglobal_brake_type(raw_off, True)
-    assert (dat2[5] >> 2) & 1 == 1
-    assert dat2[:5] == raw_off[:5] and dat2[6] == raw_off[6]
