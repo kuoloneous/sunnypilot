@@ -115,9 +115,10 @@ class TestSubaruPreglobalForesterLongSafety(TestSubaruPreglobalForesterLkasButto
   FLAGS = (SubaruSafetyFlags.PREGLOBAL_REVERSED_DRIVER_TORQUE |
            SubaruSafetyFlags.PREGLOBAL_LKAS_BUTTON |
            SubaruSafetyFlags.LONG)
-  TX_MSGS = [[0x161, 0], [0x164, 0], [0x163, 0], [0x787, 2], [0x160, 0], [0x162, 0], [0x325, 0], [0x22A, 0]]
-  RELAY_MALFUNCTION_ADDRS = {0: (0x164, 0x161, 0x163, 0x160, 0x162, 0x325, 0x22A)}
-  FWD_BLACKLISTED_ADDRS = {2: [0x161, 0x164, 0x163, 0x160, 0x162, 0x325, 0x22A]}
+  TX_MSGS = [[0x161, 0], [0x164, 0], [0x163, 0], [0x787, 2], [0x160, 0], [0x162, 0], [0x325, 0], [0x22A, 0],
+             [0xD3, 2], [0x140, 2]]
+  RELAY_MALFUNCTION_ADDRS = {0: (0x164, 0x161, 0x163, 0x160, 0x162, 0x325, 0x22A), 2: (0xD3, 0x140)}
+  FWD_BLACKLISTED_ADDRS = {0: [0xD3, 0x140], 2: [0x161, 0x164, 0x163, 0x160, 0x162, 0x325, 0x22A]}
 
   MIN_GAS = 808
   MAX_GAS = 4000
@@ -141,13 +142,54 @@ class TestSubaruPreglobalForesterLongSafety(TestSubaruPreglobalForesterLkasButto
       msg = self.packer.make_can_msg_safety("ES_Status", 0, values)
       self.assertEqual(allowed, self._tx(msg), rpm)
 
-  def _pedal_spoof_msgs(self):
-    return (self.packer.make_can_msg_safety("Throttle", 2, {"Throttle_Pedal": 5}),
-            self.packer.make_can_msg_safety("Brake_Pedal", 2, {"Brake_Pedal": 1}))
+  @staticmethod
+  def _brake_type_msg(bus, pedal):
+    dat = bytearray(7)
+    dat[5] = int(pedal) << 6  # Brake_Pedal_On : 46|1
+    return libsafety_py.make_CANPacket(0xD3, bus, bytes(dat))
 
-  def test_long_without_stop_and_go_blocks_pedal_spoof(self):
-    for msg in self._pedal_spoof_msgs():
-      self.assertFalse(self._tx(msg))
+  @staticmethod
+  def _throttle_raw_msg(bus, pedal):
+    return libsafety_py.make_CANPacket(0x140, bus, bytes([pedal, 0, 0, 0, 0, 0, 0, 0]))
+
+  def test_brake_pedal_spoof_blocked(self):
+    # stop-and-go's Brake_Pedal spoof is replaced by the relay under long
+    self.assertFalse(self._tx(self.packer.make_can_msg_safety("Brake_Pedal", 2, {"Brake_Pedal": 1})))
+
+  def test_brake_type_relay_pedal_must_match_car(self):
+    for _ in range(10):
+      self._rx(self._brake_type_msg(0, False))
+    self.assertTrue(self._tx(self._brake_type_msg(2, False)))
+    self.assertFalse(self._tx(self._brake_type_msg(2, True)))
+
+    self._rx(self._brake_type_msg(0, True))
+    self.assertTrue(self._tx(self._brake_type_msg(2, True)))
+    # a release is allowed while the press is still in the history, and only that long
+    for _ in range(9):
+      self._rx(self._brake_type_msg(0, False))
+      self.assertTrue(self._tx(self._brake_type_msg(2, True)))
+    self._rx(self._brake_type_msg(0, False))
+    self.assertFalse(self._tx(self._brake_type_msg(2, True)))
+
+  def test_throttle_relay_pedal_must_match_car(self):
+    for _ in range(10):
+      self._rx(self._throttle_raw_msg(0, 0))
+    self.assertTrue(self._tx(self._throttle_raw_msg(2, 0)))
+    self.assertFalse(self._tx(self._throttle_raw_msg(2, 40)))
+    self._rx(self._throttle_raw_msg(0, 40))
+    self.assertTrue(self._tx(self._throttle_raw_msg(2, 40)))
+
+  def test_throttle_relay_gas_tap(self):
+    for _ in range(10):
+      self._rx(self._throttle_raw_msg(0, 0))
+    for engaged in (False, True):
+      for speed, allowed in ((0.0, engaged), (1.9, engaged), (2.5, False)):
+        self.safety.set_controls_allowed(engaged)
+        for _ in range(6):
+          self._rx(self._speed_msg(speed * 3.6 / 0.0592))
+        self.assertEqual(allowed, self._tx(self._throttle_raw_msg(2, 5)), (engaged, speed))
+      # never anything but the tap
+      self.assertFalse(self._tx(self._throttle_raw_msg(2, 6)))
 
   def test_long_messages_not_allowed_on_camera_bus(self):
     for addr in (0x160, 0x161, 0x162, 0x325, 0x22A):
@@ -160,19 +202,13 @@ class TestSubaruPreglobalForesterLongSafety(TestSubaruPreglobalForesterLkasButto
 
 
 class TestSubaruPreglobalForesterLongStopAndGoSafety(TestSubaruPreglobalForesterLongSafety):
-  """Long together with the stop-and-go pedal spoof config (current_safety_param_sp == 1)."""
-  TX_MSGS = TestSubaruPreglobalForesterLongSafety.TX_MSGS + [[0x140, 2], [0xD1, 2]]
+  """Long with stop-and-go on (current_safety_param_sp == 1): the relay config is the same."""
 
   def setUp(self):
     super().setUp()
     self.safety.set_current_safety_param_sp(1)
     self.safety.set_safety_hooks(CarParams.SafetyModel.subaruPreglobal, self.FLAGS)
     self.safety.init_tests()
-
-  def test_long_without_stop_and_go_blocks_pedal_spoof(self):
-    # stop-and-go is on for this class, so the spoof is allowed instead
-    for msg in self._pedal_spoof_msgs():
-      self.assertTrue(self._tx(msg))
 
 
 if __name__ == "__main__":

@@ -429,6 +429,34 @@ def create_preglobal_es_22a(es_22a_raw: bytes, counter: int):
   return 0x22A, bytes(dat), CanBus.main
 
 
+def create_preglobal_brake_type(brake_type_raw: bytes, cam_brake_active: bool):
+  """The car's Brake_Type (0xD3) for the camera, saying the camera's own cruise brake request.
+
+  EyeSight faults ~0.5 s after Brake_Cruise_On (bit 42) stops following its ES_Brake. Everything
+  else is the car's frame, counter included. The frame keeps odd parity in bit 7.
+  """
+  dat = bytearray(brake_type_raw)
+  if cam_brake_active:
+    dat[5] |= 1 << 2
+  else:
+    dat[5] &= ~(1 << 2)
+  if int.from_bytes(dat, "little").bit_count() % 2 == 0:
+    dat[0] ^= 1 << 7
+  return 0xD3, bytes(dat), CanBus.camera
+
+
+def create_preglobal_throttle(throttle_raw: bytes, gas_tap_pedal: int):
+  """The car's Throttle (0x140) for the camera, with a gas tap that releases its standstill hold.
+
+  The Forester's Throttle has no parity bit (bit counts are evenly odd and even), so only
+  Throttle_Pedal changes, and only when the driver's pedal is up.
+  """
+  dat = bytearray(throttle_raw)
+  if gas_tap_pedal and dat[0] == 0:
+    dat[0] = gas_tap_pedal
+  return 0x140, bytes(dat), CanBus.camera
+
+
 def subaru_checksum(address: int, sig, d: bytearray) -> int:
   s = 0
   addr = address

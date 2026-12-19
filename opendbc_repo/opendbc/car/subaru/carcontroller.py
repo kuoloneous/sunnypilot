@@ -13,6 +13,8 @@ from opendbc.sunnypilot.car.subaru.stop_and_go import SnGCarController
 MAX_STEER_RATE = 25  # deg/s
 MAX_STEER_RATE_FRAMES = 7  # tx control frames needed before torque can be cut
 CANCEL_HOLDOFF_FRAMES = 15  # 150 ms. Don't cancel cruise right after the driver engages it
+PG_GAS_TAP_PEDAL = 5  # raw Throttle_Pedal; the camera starts releasing its standstill hold at 2
+PG_GAS_TAP_MAX_FRAMES = 200  # 2 s
 
 
 class CarController(CarControllerBase, SnGCarController):
@@ -26,6 +28,9 @@ class CarController(CarControllerBase, SnGCarController):
     self.cruise_enabled_frame = -CANCEL_HOLDOFF_FRAMES
     self.es_22a_counter = None
     self.pg_brake_last = 0
+    self.pg_throttle_last = CarControllerParams.PG_THROTTLE_INACTIVE
+    self.pg_leaving_hold = False
+    self.pg_gas_tap_frames = 0
     self.pg_low_speed_mode = False
     self.steer_rate_counter = 0
 
@@ -136,13 +141,28 @@ class CarController(CarControllerBase, SnGCarController):
             # ~550/s. Match that so the first frame is never a 0 -> 25+ jump.
             brake_limit = 8 if self.pg_brake_last == 0 else self.pg_brake_last + 25
             cruise_brake = min(cruise_brake, brake_limit)
+
+            # EyeSight's own cruise keeps running and faults once the car moves on from a brake it
+            # asked for and did not get, so it is never given less than it asks. Its standstill hold
+            # is the exception: it lets go only for the gas tap, which waits for our brake to be off.
+            cam_brake = int(CS.es_brake_msg.get("Brake_Pressure", 0))
+            cam_acc_braking = bool(CS.es_brake_msg.get("Cruise_Brake_Active", 0)) and CS.out.cruiseState.enabled
+            if CS.out.standstill and cruise_brake == 0 and cruise_throttle > CarControllerParams.PG_THROTTLE_INACTIVE:
+              self.pg_leaving_hold = True
+            elif not cam_acc_braking or cruise_brake > 0:
+              self.pg_leaving_hold = False
+            if cam_acc_braking and cam_brake > cruise_brake and not self.pg_leaving_hold:
+              cruise_brake = min(cam_brake, CarControllerParams.PG_BRAKE_MAX)
+
             if cruise_brake > 0:
               cruise_throttle = CarControllerParams.PG_THROTTLE_INACTIVE
           else:
             # 808 is what EyeSight holds with cruise off. Gas override keeps the driver's pedal.
             cruise_throttle = CarControllerParams.PG_THROTTLE_INACTIVE
             cruise_brake = 0
+            self.pg_leaving_hold = False
           self.pg_brake_last = cruise_brake
+          self.pg_throttle_last = cruise_throttle
           cruise_rpm = int(np.clip(CS.es_status_msg.get("Cruise_RPM", 0), 0, 4000))
 
           # Stock Signal2 switches between 11.3 and 11.6 m/s
@@ -227,7 +247,22 @@ class CarController(CarControllerBase, SnGCarController):
         if self.frame % 2 == 0:
           can_sends.append(subarucan.create_es_static_2(self.packer))
 
-    can_sends.extend(SnGCarController.create_stop_and_go(self, self.packer, CC, CS, self.frame))
+    pg_long_relay = self.CP.openpilotLongitudinalControl and self.CP.carFingerprint == CAR.SUBARU_FORESTER_PREGLOBAL
+    if pg_long_relay:
+      # The panda keeps the car's Brake_Type and Throttle from the camera; each frame is relayed
+      # once, in order, at the car's rate, saying what the camera itself asked for.
+      cam_brake_active = bool(CS.es_brake_msg.get("Cruise_Brake_Active", 0))
+      leaving_the_hold = CC.longActive and CS.out.standstill and cam_brake_active and \
+                         self.pg_brake_last == 0 and self.pg_throttle_last > CarControllerParams.PG_THROTTLE_INACTIVE
+      self.pg_gas_tap_frames = min(self.pg_gas_tap_frames + 1, PG_GAS_TAP_MAX_FRAMES) if leaving_the_hold else 0
+      gas_tap = 0 < self.pg_gas_tap_frames < PG_GAS_TAP_MAX_FRAMES
+      for raw in CS.brake_type_frames:
+        can_sends.append(subarucan.create_preglobal_brake_type(raw, cam_brake_active))
+      for raw in CS.throttle_frames:
+        can_sends.append(subarucan.create_preglobal_throttle(raw, PG_GAS_TAP_PEDAL if gas_tap else 0))
+    else:
+      # under long the relay replaces stop-and-go's pedal spoofs, and the panda allows only the relay
+      can_sends.extend(SnGCarController.create_stop_and_go(self, self.packer, CC, CS, self.frame))
 
     new_actuators = actuators.as_builder()
     new_actuators.torque = self.apply_torque_last / self.p.STEER_MAX

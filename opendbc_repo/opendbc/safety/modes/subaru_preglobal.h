@@ -11,6 +11,7 @@
 #define MSG_SUBARU_PG_Throttle              0x140U
 #define MSG_SUBARU_PG_Wheel_Speeds          0xD4U
 #define MSG_SUBARU_PG_Brake_Pedal           0xD1U
+#define MSG_SUBARU_PG_Brake_Type            0xD3U
 #define MSG_SUBARU_PG_ES_Brake              0x160U
 #define MSG_SUBARU_PG_ES_Status             0x162U
 #define MSG_SUBARU_PG_ES_DashStatus         0x163U
@@ -46,7 +47,42 @@
   {MSG_SUBARU_PG_ES_STATIC_1, SUBARU_PG_MAIN_BUS, 8, .check_relay = true}, \
   {MSG_SUBARU_PG_ES_22A,      SUBARU_PG_MAIN_BUS, 8, .check_relay = true}, \
 
+// EyeSight faults ~0.5 s after the car's Brake_Type stops matching its own ES_Brake. With
+// openpilot long the car's Brake_Type and Throttle are kept from the camera, and openpilot
+// relays each frame carrying the camera's own cruise brake bit (and a standstill gas tap).
+#define SUBARU_PG_LONG_RELAY_TX_MSGS \
+  {MSG_SUBARU_PG_Brake_Type,  SUBARU_PG_CAM_BUS,  7, .check_relay = true}, \
+  {MSG_SUBARU_PG_Throttle,    SUBARU_PG_CAM_BUS,  8, .check_relay = true}, \
+
+// 10 frames: 200 ms of Brake_Type, 100 ms of Throttle
+#define SUBARU_PG_PEDAL_HISTORY_LEN 10U
+#define SUBARU_PG_GAS_TAP_PEDAL 5U
+
 static bool subaru_pg_reversed_driver_torque = false;
+static bool subaru_pg_brake_pedal_history[SUBARU_PG_PEDAL_HISTORY_LEN];
+static uint8_t subaru_pg_brake_pedal_idx = 0U;
+static uint8_t subaru_pg_throttle_pedal_history[SUBARU_PG_PEDAL_HISTORY_LEN];
+static uint8_t subaru_pg_throttle_pedal_idx = 0U;
+
+static bool subaru_pg_seen_brake_pedal(bool pressed) {
+  bool seen = false;
+  for (uint8_t i = 0U; i < SUBARU_PG_PEDAL_HISTORY_LEN; i++) {
+    if (subaru_pg_brake_pedal_history[i] == pressed) {
+      seen = true;
+    }
+  }
+  return seen;
+}
+
+static bool subaru_pg_seen_throttle_pedal(uint8_t pedal) {
+  bool seen = false;
+  for (uint8_t i = 0U; i < SUBARU_PG_PEDAL_HISTORY_LEN; i++) {
+    if (subaru_pg_throttle_pedal_history[i] == pedal) {
+      seen = true;
+    }
+  }
+  return seen;
+}
 
 // Forester LKAS_Button is a latch (each click toggles bit 38 and it stays). Panda MADS
 // engages on a rising edge of mads_button_press, so pulse PRESSED for one frame on
@@ -74,14 +110,27 @@ static void subaru_preglobal_rx_hook(const CANPacket_t *msg) {
     // update vehicle moving with any non-zero wheel speed
     if (msg->addr == MSG_SUBARU_PG_Wheel_Speeds) {
       vehicle_moving = (GET_BYTES(msg, 0, 4) | GET_BYTES(msg, 4, 4)) != 0U;
+
+      uint32_t fl = GET_BYTES(msg, 0, 2);
+      uint32_t fr = GET_BYTES(msg, 2, 2);
+      uint32_t rl = GET_BYTES(msg, 4, 2);
+      uint32_t rr = GET_BYTES(msg, 6, 2);
+      UPDATE_VEHICLE_SPEED((fl + fr + rl + rr) / 4.0 * 0.0592 * KPH_TO_MS);
     }
 
     if (msg->addr == MSG_SUBARU_PG_Brake_Pedal) {
       brake_pressed = ((GET_BYTES(msg, 0, 4) >> 16) & 0xFFU) > 0U;
     }
 
+    if (msg->addr == MSG_SUBARU_PG_Brake_Type) {
+      subaru_pg_brake_pedal_history[subaru_pg_brake_pedal_idx] = GET_BIT(msg, 46U);
+      subaru_pg_brake_pedal_idx = (subaru_pg_brake_pedal_idx + 1U) % SUBARU_PG_PEDAL_HISTORY_LEN;
+    }
+
     if (msg->addr == MSG_SUBARU_PG_Throttle) {
       gas_pressed = msg->data[0] != 0U;
+      subaru_pg_throttle_pedal_history[subaru_pg_throttle_pedal_idx] = msg->data[0];
+      subaru_pg_throttle_pedal_idx = (subaru_pg_throttle_pedal_idx + 1U) % SUBARU_PG_PEDAL_HISTORY_LEN;
     }
   }
 
@@ -157,6 +206,21 @@ static bool subaru_preglobal_tx_hook(const CANPacket_t *msg) {
         tx = false;
       }
     }
+
+    // the copy's driver brake pedal must be one the car reported
+    if ((msg->addr == MSG_SUBARU_PG_Brake_Type) && !subaru_pg_seen_brake_pedal(GET_BIT(msg, 46U))) {
+      tx = false;
+    }
+
+    // the copy's pedal must be the car's, except the gas tap that releases the camera's
+    // standstill hold, allowed only while engaged below walking pace
+    if (msg->addr == MSG_SUBARU_PG_Throttle) {
+      bool hold_release_tap = (msg->data[0] == SUBARU_PG_GAS_TAP_PEDAL) && controls_allowed &&
+                              ((vehicle_speed.max / VEHICLE_SPEED_FACTOR) < 2.0);
+      if (!(subaru_pg_seen_throttle_pedal(msg->data[0]) || hold_release_tap)) {
+        tx = false;
+      }
+    }
   }
   return tx;
 }
@@ -166,9 +230,11 @@ static safety_config subaru_preglobal_init(uint16_t param) {
     SUBARU_PG_COMMON_TX_MSGS
   };
 
+  // stop-and-go's pedal spoofs are replaced by the relay under long
   static const CanMsg SUBARU_PG_LONG_ONLY_TX_MSGS[] = {
     SUBARU_PG_COMMON_TX_MSGS
     SUBARU_PG_LONG_TX_MSGS
+    SUBARU_PG_LONG_RELAY_TX_MSGS
   };
 
   static const CanMsg subaru_pg_stop_and_go_tx_msgs[] = {
@@ -176,15 +242,15 @@ static safety_config subaru_preglobal_init(uint16_t param) {
     SUBARU_PG_STOP_AND_GO_TX_MSGS
   };
 
-  static const CanMsg subaru_pg_long_stop_and_go_tx_msgs[] = {
-    SUBARU_PG_COMMON_TX_MSGS
-    SUBARU_PG_LONG_TX_MSGS
-    SUBARU_PG_STOP_AND_GO_TX_MSGS
-  };
-
   subaru_common_init();
   subaru_pg_lkas_button_valid = false;
   subaru_pg_lkas_button_last = false;
+  for (uint8_t i = 0U; i < SUBARU_PG_PEDAL_HISTORY_LEN; i++) {
+    subaru_pg_brake_pedal_history[i] = false;
+    subaru_pg_throttle_pedal_history[i] = 0U;
+  }
+  subaru_pg_brake_pedal_idx = 0U;
+  subaru_pg_throttle_pedal_idx = 0U;
 
   const uint16_t SUBARU_PG_PARAM_LONGITUDINAL = 2;
   const uint16_t SUBARU_PG_PARAM_REVERSED_DRIVER_TORQUE = 4;
@@ -196,20 +262,30 @@ static safety_config subaru_preglobal_init(uint16_t param) {
 
   safety_config ret;
   if (lkas_button) {
-    // Forester-only: cam ES_DashStatus must be rx-whitelisted or panda never runs rx_hook for LKAS_Button.
-    static RxCheck subaru_preglobal_forester_rx_checks[] = {
-      {.msg = {{MSG_SUBARU_PG_Throttle,        SUBARU_PG_MAIN_BUS, 8, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-      {.msg = {{MSG_SUBARU_PG_Steering_Torque, SUBARU_PG_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-      {.msg = {{MSG_SUBARU_PG_CruiseControl,   SUBARU_PG_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-      {.msg = {{MSG_SUBARU_PG_Wheel_Speeds,    SUBARU_PG_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-      {.msg = {{MSG_SUBARU_PG_Brake_Pedal,     SUBARU_PG_MAIN_BUS, 4, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-      {.msg = {{MSG_SUBARU_PG_ES_DashStatus,   SUBARU_PG_CAM_BUS,  8, 20U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-    };
-
     if (subaru_pg_longitudinal) {
-      ret = subaru_stop_and_go ? BUILD_SAFETY_CFG(subaru_preglobal_forester_rx_checks, subaru_pg_long_stop_and_go_tx_msgs) : \
-                                 BUILD_SAFETY_CFG(subaru_preglobal_forester_rx_checks, SUBARU_PG_LONG_ONLY_TX_MSGS);
+      // Brake_Type must be rx-whitelisted so the rx hook records the pedal the relay is checked against
+      static RxCheck subaru_preglobal_forester_long_rx_checks[] = {
+        {.msg = {{MSG_SUBARU_PG_Throttle,        SUBARU_PG_MAIN_BUS, 8, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+        {.msg = {{MSG_SUBARU_PG_Steering_Torque, SUBARU_PG_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+        {.msg = {{MSG_SUBARU_PG_CruiseControl,   SUBARU_PG_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+        {.msg = {{MSG_SUBARU_PG_Wheel_Speeds,    SUBARU_PG_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+        {.msg = {{MSG_SUBARU_PG_Brake_Pedal,     SUBARU_PG_MAIN_BUS, 4, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+        {.msg = {{MSG_SUBARU_PG_Brake_Type,      SUBARU_PG_MAIN_BUS, 7, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+        {.msg = {{MSG_SUBARU_PG_ES_DashStatus,   SUBARU_PG_CAM_BUS,  8, 20U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+      };
+
+      ret = BUILD_SAFETY_CFG(subaru_preglobal_forester_long_rx_checks, SUBARU_PG_LONG_ONLY_TX_MSGS);
     } else {
+      // Forester-only: cam ES_DashStatus must be rx-whitelisted or panda never runs rx_hook for LKAS_Button.
+      static RxCheck subaru_preglobal_forester_rx_checks[] = {
+        {.msg = {{MSG_SUBARU_PG_Throttle,        SUBARU_PG_MAIN_BUS, 8, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+        {.msg = {{MSG_SUBARU_PG_Steering_Torque, SUBARU_PG_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+        {.msg = {{MSG_SUBARU_PG_CruiseControl,   SUBARU_PG_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+        {.msg = {{MSG_SUBARU_PG_Wheel_Speeds,    SUBARU_PG_MAIN_BUS, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+        {.msg = {{MSG_SUBARU_PG_Brake_Pedal,     SUBARU_PG_MAIN_BUS, 4, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+        {.msg = {{MSG_SUBARU_PG_ES_DashStatus,   SUBARU_PG_CAM_BUS,  8, 20U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+      };
+
       ret = subaru_stop_and_go ? BUILD_SAFETY_CFG(subaru_preglobal_forester_rx_checks, subaru_pg_stop_and_go_tx_msgs) : \
                                  BUILD_SAFETY_CFG(subaru_preglobal_forester_rx_checks, SUBARU_PG_TX_MSGS);
     }

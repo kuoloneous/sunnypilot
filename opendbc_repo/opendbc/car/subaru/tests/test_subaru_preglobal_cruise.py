@@ -497,3 +497,116 @@ class TestSubaruPreglobalBrakeConsistency:
     assert thr > 808 and brake is False
     thr, brake = fiction_at(0.3)
     assert thr > 808 and brake is False
+
+
+# stock car frames from route 0000002f (odd parity, Brake_Cruise_On clear)
+STOCK_BRAKE_TYPE = bytes.fromhex("8005c00f7823ef")
+STOCK_THROTTLE = bytes.fromhex("0006e5050e0e2000")
+
+
+def odd_parity(dat):
+  return int.from_bytes(dat, "little").bit_count() % 2 == 1
+
+
+class TestSubaruPreglobalCameraRelay:
+  def test_brake_type_carries_camera_brake_bit_with_odd_parity(self):
+    from opendbc.car.subaru import subarucan
+
+    assert odd_parity(STOCK_BRAKE_TYPE)
+    braking = bytearray(STOCK_BRAKE_TYPE)
+    braking[5] |= 1 << 2
+    braking[0] ^= 1 << 7
+    for frame in (STOCK_BRAKE_TYPE, bytes(braking)):
+      assert odd_parity(frame)
+      for cam in (False, True):
+        addr, dat, bus = subarucan.create_preglobal_brake_type(frame, cam)
+        assert (addr, bus, len(dat)) == (0xD3, 2, 7)
+        assert bool(dat[5] & (1 << 2)) == cam
+        assert odd_parity(dat)
+        # only Brake_Cruise_On and the parity bit change
+        diff = int.from_bytes(dat, "little") ^ int.from_bytes(frame, "little")
+        assert diff & ~((1 << 42) | (1 << 7)) == 0
+
+  def test_throttle_gas_tap_only_with_pedal_up(self):
+    from opendbc.car.subaru import subarucan
+
+    assert subarucan.create_preglobal_throttle(STOCK_THROTTLE, 0) == (0x140, STOCK_THROTTLE, 2)
+    _, dat, _ = subarucan.create_preglobal_throttle(STOCK_THROTTLE, 5)
+    assert dat == bytes([5]) + STOCK_THROTTLE[1:]
+    pressed = bytes([40]) + STOCK_THROTTLE[1:]
+    assert subarucan.create_preglobal_throttle(pressed, 5)[1] == pressed
+
+  def _setup(self, cam_brake_active=0, cam_brake=0, standstill=False):
+    ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL, alpha_long=True)
+    ci.CS.out = structs.CarState()
+    ci.CS.out.cruiseState.enabled = True
+    ci.CS.out.cruiseState.available = True
+    ci.CS.out.standstill = standstill
+    ci.CS.ready = True
+    ci.CS.cruise_button = 0
+    ci.CS.es_distance_msg = defaultdict(int)
+    ci.CS.es_brake_msg = defaultdict(int, {"Cruise_Brake_Active": cam_brake_active, "Brake_Pressure": cam_brake})
+    ci.CS.es_status_msg = defaultdict(int)
+    ci.CS.es_dashstatus_raw = bytes(8)
+    ci.CS.es_22a_raw = bytes(8)
+    return ci
+
+  def test_controller_relays_each_car_frame_once_without_stop_and_go(self):
+    ci = self._setup(cam_brake_active=1)
+    CC = structs.CarControl()
+    CC.longActive = True
+    CC = CC.as_reader()
+
+    ci.CS.brake_type_frames = [STOCK_BRAKE_TYPE, STOCK_BRAKE_TYPE]
+    ci.CS.throttle_frames = [STOCK_THROTTLE]
+    _, sends = ci.apply(CC, structs.CarControlSP(), 0)
+    cam = [(addr, dat) for addr, dat, bus in sends if bus == 2]
+    assert [addr for addr, _ in cam] == [0xD3, 0xD3, 0x140]
+    assert all(dat[5] & (1 << 2) for addr, dat in cam if addr == 0xD3)
+    assert all(addr != 0xD1 for addr, _, _ in sends)
+
+    ci.CS.brake_type_frames = []
+    ci.CS.throttle_frames = []
+    _, sends = ci.apply(CC, structs.CarControlSP(), 0)
+    assert not [addr for addr, _, bus in sends if bus == 2 and addr in (0xD3, 0x140)]
+
+  def test_controller_never_brakes_less_than_camera_asks(self):
+    for cam_active, cam_brake, expected in ((1, 200, 200), (0, 200, 0), (1, 600, 450)):
+      ci = self._setup(cam_brake_active=cam_active, cam_brake=cam_brake)
+      ci.CS.out.vEgo = 20.0
+      seen = []
+      CC = structs.CarControl()
+      CC.longActive = True
+      CC.actuators.accel = 0.0
+      CC = CC.as_reader()
+      base = "opendbc.car.subaru.carcontroller.subarucan."
+      with patch(base + "create_preglobal_es_brake", lambda packer, msg, active, brake: seen.append(brake) or (0, b"", 0)):
+        ci.apply(CC, structs.CarControlSP(), 0)
+      assert seen == [expected], (cam_active, cam_brake)
+
+  def test_gas_tap_releases_camera_standstill_hold(self):
+    ci = self._setup(cam_brake_active=1, cam_brake=250, standstill=True)
+    CC = structs.CarControl()
+    CC.longActive = True
+    CC.actuators.accel = 1.0
+    CC = CC.as_reader()
+
+    taps = []
+    for _ in range(250):
+      ci.CS.throttle_frames = [STOCK_THROTTLE]
+      _, sends = ci.apply(CC, structs.CarControlSP(), 0)
+      taps += [dat[0] for addr, dat, bus in sends if bus == 2 and addr == 0x140]
+    # the hold is not mirrored while leaving it, so our brake is off and the tap runs for just under 2 s
+    assert taps[:199] == [5] * 199
+    assert taps[199:] == [0] * 51
+
+  def test_no_gas_tap_while_braking_at_standstill(self):
+    ci = self._setup(cam_brake_active=1, cam_brake=250, standstill=True)
+    CC = structs.CarControl()
+    CC.longActive = True
+    CC.actuators.accel = -1.0
+    CC = CC.as_reader()
+    for _ in range(20):
+      ci.CS.throttle_frames = [STOCK_THROTTLE]
+      _, sends = ci.apply(CC, structs.CarControlSP(), 0)
+      assert all(dat[0] == 0 for addr, dat, bus in sends if bus == 2 and addr == 0x140)
