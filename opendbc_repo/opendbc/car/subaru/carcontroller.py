@@ -121,6 +121,17 @@ class CarController(CarControllerBase, SnGCarController):
           cruise_button = 0
         self.cruise_button_prev = cruise_button if unstick else 0
 
+        # EyeSight ends its own standstill hold by synthesising a Main press
+        # (Cruise_Button=1 with Signal2=3) ~26 s after stopping (route
+        # 00000049, hands off). Forwarded, that cancels cruise, so while
+        # openpilot is holding at a standstill drop the synthetic press and
+        # keep holding. A real Main press while moving never carries
+        # Signal2=3, our own mocked cancels are untouched, and the brake
+        # pedal still cancels cruise via Brake_Type.Brake_Pedal_On.
+        if (forester and not mocked and cruise_button == 1 and CC.longActive and CS.out.standstill
+            and int(CS.es_distance_msg.get("Signal2", 0)) == 3):
+          cruise_button = 0
+
         if self.CP.openpilotLongitudinalControl:
           if CC.longActive and not CS.out.gasPressed:
             cruise_throttle = int(np.interp(actuators.accel, CarControllerParams.PG_THROTTLE_LOOKUP_BP, CarControllerParams.PG_THROTTLE_LOOKUP_V))

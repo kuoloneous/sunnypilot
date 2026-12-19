@@ -17,7 +17,8 @@ def make_ci(car, alpha_long=False):
   return CarInterface(CP, CP_SP)
 
 
-def run_frames(ci, frames, cruise_enabled=True, cancel=False, driver_button=0, available=True):
+def run_frames(ci, frames, cruise_enabled=True, cancel=False, driver_button=0, available=True,
+               standstill=False, signal2=0, long_active=False):
   """Run the controller for `frames` frames, return the Cruise_Button sent at each 20 Hz slot."""
   sent = []
 
@@ -28,11 +29,13 @@ def run_frames(ci, frames, cruise_enabled=True, cancel=False, driver_button=0, a
   ci.CS.out = structs.CarState()
   ci.CS.out.cruiseState.enabled = cruise_enabled
   ci.CS.out.cruiseState.available = available
+  ci.CS.out.standstill = standstill
   ci.CS.ready = True
   ci.CS.cruise_button = driver_button
-  ci.CS.es_distance_msg = defaultdict(int)
+  ci.CS.es_distance_msg = defaultdict(int, {"Signal2": signal2})
 
   CC = structs.CarControl()
+  CC.longActive = long_active
   CC.cruiseControl.cancel = cancel
   CC_SP = structs.CarControlSP()
   CC = CC.as_reader()
@@ -114,6 +117,33 @@ class TestSubaruPreglobalCruise:
     ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL)
     sent = run_frames(ci, 40, cruise_enabled=False, driver_button=MAIN)
     assert sent and all(b == MAIN for b in sent)
+
+  def test_eyesight_standstill_timeout_main_suppressed(self):
+    # Route 00000049: hands off at a standstill, EyeSight synthesises a Main
+    # press (Signal2=3) ~26 s after stopping. Forwarding it cancels cruise,
+    # so the synthetic press is dropped while openpilot holds the stop.
+    ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL)
+    sent = run_frames(ci, 5, driver_button=MAIN, standstill=True, signal2=3, long_active=True)
+    assert sent and all(b == 0 for b in sent)
+
+  def test_main_press_passes_when_moving(self):
+    # A real Main press while moving never carries the timeout signature.
+    ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL)
+    sent = run_frames(ci, 5, driver_button=MAIN, signal2=3, long_active=True)
+    assert sent and all(b == MAIN for b in sent)
+
+  def test_main_press_at_standstill_without_timeout_signature_passes(self):
+    # Standstill Main with Signal2 still at its engaged value is the
+    # driver's own press, not EyeSight's timeout, and passes through.
+    ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL)
+    sent = run_frames(ci, 5, driver_button=MAIN, standstill=True, signal2=1, long_active=True)
+    assert sent and all(b == MAIN for b in sent)
+
+  def test_mocked_cancel_at_standstill_passes(self):
+    # Openpilot's own cancel (mocked) must never be suppressed.
+    ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL)
+    sent = run_frames(ci, CANCEL_HOLDOFF_FRAMES + 10, cancel=True, standstill=True, signal2=3, long_active=True)
+    assert MAIN in sent
 
   def test_mocked_cancel_is_still_unstuck(self):
     # Our own cancel must not become a hold, or the car clears the set speed.
