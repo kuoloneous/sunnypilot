@@ -420,7 +420,7 @@ class TestSubaruPreglobalBrakeConsistency:
 
   @staticmethod
   def long_cmd_at(v_ego, accel, pitch=0.0, standstill=False):
-    """Settled (brake pressure, throttle) for a steady request."""
+    """Settled (brake pressure, throttle, rpm) for a steady request."""
     ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL, alpha_long=True)
     seen = {}
 
@@ -430,6 +430,10 @@ class TestSubaruPreglobalBrakeConsistency:
 
     def fake_distance(packer, cruise_button, msg, cruise_throttle=None, *a, **k):
       seen["throttle"] = cruise_throttle
+      return (0, b"", 0)
+
+    def fake_status(packer, msg, active, cruise_rpm, brake_active=False):
+      seen["rpm"] = cruise_rpm
       return (0, b"", 0)
 
     ci.CS.out = structs.CarState()
@@ -453,36 +457,36 @@ class TestSubaruPreglobalBrakeConsistency:
     base = "opendbc.car.subaru.carcontroller.subarucan."
     with patch(base + "create_preglobal_es_distance", fake_distance), \
          patch(base + "create_preglobal_es_brake", fake_brake), \
-         patch(base + "create_preglobal_es_status", lambda *a, **k: (0, b"", 0)), \
+         patch(base + "create_preglobal_es_status", fake_status), \
          patch(base + "create_preglobal_es_dashstatus", lambda *a, **k: (0x163, b"\0" * 8, 0)), \
          patch(base + "create_preglobal_es_static_1", lambda *a, **k: (0x325, b"\0" * 8, 0)), \
          patch(base + "create_preglobal_es_22a", lambda *a, **k: (0x22A, b"\0" * 8, 0)):
       for _ in range(500):  # past the onset ramp and the pitch filter
         ci.apply(CC, structs.CarControlSP(), 0)
-    return seen["brake"], seen["throttle"]
+    return seen["brake"], seen["throttle"], seen["rpm"]
 
   def test_no_low_speed_brake_pressure_boost(self):
     # Route 0000004a: the old x1.25 below 8 m/s overbraked a stop behind a lead by ~40%.
-    assert self.long_cmd_at(20.0, -2.0) == (280, 808)
-    assert self.long_cmd_at(5.0, -2.0) == (280, 808)
+    assert self.long_cmd_at(20.0, -2.0)[:2] == (280, 808)
+    assert self.long_cmd_at(5.0, -2.0)[:2] == (280, 808)
 
   def test_uphill_gentle_decel_is_drive_not_brake(self):
     # Route 0000004a: -0.45 on a ~4 deg climb was braked to a stop.
-    flat_brake, _ = self.long_cmd_at(15.0, -0.45)
-    up_brake, up_throttle = self.long_cmd_at(15.0, -0.45, pitch=0.07)
+    flat_brake, _, _ = self.long_cmd_at(15.0, -0.45)
+    up_brake, up_throttle, _ = self.long_cmd_at(15.0, -0.45, pitch=0.07)
     assert flat_brake > 0
     assert up_brake == 0
     assert up_throttle > 808
 
   def test_downhill_adds_brake(self):
-    flat_brake, _ = self.long_cmd_at(15.0, -1.0)
-    down_brake, _ = self.long_cmd_at(15.0, -1.0, pitch=-0.07)
+    flat_brake, _, _ = self.long_cmd_at(15.0, -1.0)
+    down_brake, _, _ = self.long_cmd_at(15.0, -1.0, pitch=-0.07)
     assert down_brake > flat_brake
 
   def test_grade_never_eases_standstill_hold(self):
-    flat_brake, _ = self.long_cmd_at(0.0, -2.0, standstill=True)
-    up_brake, _ = self.long_cmd_at(0.0, -2.0, pitch=0.15, standstill=True)
-    down_brake, _ = self.long_cmd_at(0.0, -2.0, pitch=-0.07, standstill=True)
+    flat_brake, _, _ = self.long_cmd_at(0.0, -2.0, standstill=True)
+    up_brake, _, _ = self.long_cmd_at(0.0, -2.0, pitch=0.15, standstill=True)
+    down_brake, _, _ = self.long_cmd_at(0.0, -2.0, pitch=-0.07, standstill=True)
     assert up_brake == flat_brake
     assert down_brake > flat_brake
 
@@ -495,22 +499,32 @@ class TestSubaruPreglobalBrakeConsistency:
 
   def test_low_speed_throttle_hold_is_softer_than_highway(self):
     # Route 0000004c: flat 2500 hold launched at 2.9 m/s^2 off the line.
-    _, low_thr = self.long_cmd_at(1.0, 1.0)
-    _, hwy_thr = self.long_cmd_at(20.0, 1.0)
+    _, low_thr, _ = self.long_cmd_at(1.0, 1.0)
+    _, hwy_thr, _ = self.long_cmd_at(20.0, 1.0)
     assert low_thr < 2500
     assert hwy_thr > low_thr + 500
 
   def test_crawl_brake_floor_finishes_low_speed_stop(self):
     # Route 0000004c: at 1.2 m/s with gentle decel, mid-speed map gave too little brake.
-    mid_brake, _ = self.long_cmd_at(5.0, -0.35)
-    crawl_brake, crawl_thr = self.long_cmd_at(0.8, -0.35)
+    mid_brake, _, _ = self.long_cmd_at(5.0, -0.35)
+    crawl_brake, crawl_thr, _ = self.long_cmd_at(0.8, -0.35)
     assert crawl_brake == 130
     assert crawl_brake > mid_brake
     assert crawl_thr == 808
     # Pull-away releases crawl floor
-    go_brake, go_thr = self.long_cmd_at(0.8, 0.5)
+    go_brake, go_thr, _ = self.long_cmd_at(0.8, 0.5)
     assert go_brake == 0
     assert go_thr > 1800
+
+  def test_cruise_rpm_computed_not_echoed(self):
+    # Route 0000004c: EyeSight's Cruise_RPM sits at 3000+ at 45-50 mph under our
+    # fiction; we send our own from the measured hold table instead.
+    _, _, hwy_rpm = self.long_cmd_at(20.0, 0.0)
+    _, _, low_rpm = self.long_cmd_at(10.0, 0.0)
+    assert hwy_rpm == pytest.approx(1264, abs=30)
+    assert low_rpm == pytest.approx(1095, abs=30)
+    _, _, acc_rpm = self.long_cmd_at(20.0, 1.0)
+    assert 1800 < acc_rpm < 2600
 
   def test_brake_pressure_onset_ramps_like_stock(self):
     # Routes 00000040/41: a 0 -> 25 first frame preceded the ECU cancelling cruise.

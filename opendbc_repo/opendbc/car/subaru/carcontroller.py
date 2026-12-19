@@ -37,6 +37,7 @@ class CarController(CarControllerBase, SnGCarController):
     self.pg_low_speed_mode = False
     self.pg_decel_req = False
     self.pg_crawl_floor = 0.0
+    self.pg_rpm_last = None
     # Raw pitch is noisy enough to chatter the throttle; grade changes slowly.
     self.pg_pitch = FirstOrderFilter(0.0, 0.5, DT_CTRL)
     self.steer_rate_counter = 0
@@ -175,6 +176,19 @@ class CarController(CarControllerBase, SnGCarController):
             self.pg_crawl_floor = rate_limit(crawl_target, self.pg_crawl_floor, -crawl_step, crawl_step)
             cruise_brake = max(cruise_brake, int(round(self.pg_crawl_floor)))
 
+            # CVT ratio request, computed with the throttle pair instead of echoing
+            # EyeSight's Cruise_RPM (~3000+ at 45-50 mph under our fiction). Slew
+            # limited like stock: fast up, gentle down.
+            rpm_hold = float(np.interp(CS.out.vEgo, CarControllerParams.PG_RPM_HOLD_BP, CarControllerParams.PG_RPM_HOLD_V))
+            rpm_gain = float(np.interp(CS.out.vEgo, CarControllerParams.PG_RPM_GAIN_BP, CarControllerParams.PG_RPM_GAIN_V)) \
+              if accel_ff >= 0.0 else CarControllerParams.PG_RPM_GAIN_DOWN
+            if self.pg_rpm_last is None:
+              self.pg_rpm_last = rpm_hold
+            dt = DT_CTRL * 5  # this block runs at 20 Hz
+            self.pg_rpm_last = rate_limit(rpm_hold + accel_ff * rpm_gain, self.pg_rpm_last,
+                                          -CarControllerParams.PG_RPM_RATE_DOWN * dt, CarControllerParams.PG_RPM_RATE_UP * dt)
+            cruise_rpm = int(np.clip(round(self.pg_rpm_last), CarControllerParams.PG_RPM_MIN, CarControllerParams.PG_RPM_MAX))
+
             cruise_throttle = int(np.clip(cruise_throttle, CarControllerParams.PG_THROTTLE_INACTIVE, CarControllerParams.PG_THROTTLE_MAX))
             cruise_brake = int(np.clip(cruise_brake, 0, CarControllerParams.PG_BRAKE_MAX))
             # The brake lookup is zero for accel > -0.4, so gentle-follow demand (~-0.35)
@@ -209,9 +223,10 @@ class CarController(CarControllerBase, SnGCarController):
             self.pg_leaving_hold = False
             self.pg_decel_req = False
             self.pg_crawl_floor = 0.0
+            self.pg_rpm_last = None
+            cruise_rpm = int(np.interp(CS.out.vEgo, CarControllerParams.PG_RPM_HOLD_BP, CarControllerParams.PG_RPM_HOLD_V))
           self.pg_brake_last = cruise_brake
           self.pg_throttle_last = cruise_throttle
-          cruise_rpm = int(np.clip(CS.es_status_msg.get("Cruise_RPM", 0), 0, 4000))
 
           # Stock Signal2 switches between 11.3 and 11.6 m/s
           if CS.out.vEgo < 11.4:
