@@ -252,12 +252,13 @@ class CarController(CarControllerBase, SnGCarController):
       # The panda keeps the car's Brake_Type and Throttle from the camera; each frame is relayed
       # once, in order, at the car's rate, saying what the camera itself asked for.
       cam_brake_active = bool(CS.es_brake_msg.get("Cruise_Brake_Active", 0))
+      cam_brake_lights = bool(CS.es_brake_msg.get("Cruise_Brake_Lights", 0))
       leaving_the_hold = CC.longActive and CS.out.standstill and cam_brake_active and \
                          self.pg_brake_last == 0 and self.pg_throttle_last > CarControllerParams.PG_THROTTLE_INACTIVE
       self.pg_gas_tap_frames = min(self.pg_gas_tap_frames + 1, PG_GAS_TAP_MAX_FRAMES) if leaving_the_hold else 0
       gas_tap = 0 < self.pg_gas_tap_frames < PG_GAS_TAP_MAX_FRAMES
       for raw in CS.brake_type_frames:
-        can_sends.append(subarucan.create_preglobal_brake_type(raw, cam_brake_active))
+        can_sends.append(subarucan.create_preglobal_brake_type(raw, cam_brake_active, cam_brake_lights))
       for raw in CS.throttle_frames:
         can_sends.append(subarucan.create_preglobal_throttle(raw, PG_GAS_TAP_PEDAL if gas_tap else 0))
     else:

@@ -535,12 +535,12 @@ class TestSubaruPreglobalCameraRelay:
     for frame in (STOCK_BRAKE_TYPE, bytes(braking)):
       assert odd_parity(frame)
       pedal_on = bool(frame[5] & (1 << 6))
-      for cam in (False, True):
-        addr, dat, bus = subarucan.create_preglobal_brake_type(frame, cam)
+      for cam, lights in ((False, False), (True, False), (False, True), (True, True)):
+        addr, dat, bus = subarucan.create_preglobal_brake_type(frame, cam, lights)
         assert (addr, bus, len(dat)) == (0xD3, 2, 7)
         assert bool(dat[5] & (1 << 2)) == cam
-        # Brake_Light follows the camera too, unless the driver's pedal is down
-        assert bool(dat[2] & (1 << 5)) == (cam or pedal_on)
+        # Brake_Light follows the camera's Cruise_Brake_Lights, unless the driver's pedal is down
+        assert bool(dat[2] & (1 << 5)) == (lights or pedal_on)
         assert odd_parity(dat)
         # only Brake_Cruise_On, Brake_Light and the parity bit change
         diff = int.from_bytes(dat, "little") ^ int.from_bytes(frame, "little")
@@ -549,7 +549,7 @@ class TestSubaruPreglobalCameraRelay:
     # the driver's own pedal keeps the light on even when the camera is not braking
     pedal_frame = bytearray(STOCK_BRAKE_TYPE)
     pedal_frame[5] |= 1 << 6
-    _, dat, _ = subarucan.create_preglobal_brake_type(bytes(pedal_frame), False)
+    _, dat, _ = subarucan.create_preglobal_brake_type(bytes(pedal_frame), False, False)
     assert dat[2] & (1 << 5)
     assert not dat[5] & (1 << 2)
     assert odd_parity(dat)

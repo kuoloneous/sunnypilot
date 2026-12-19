@@ -434,21 +434,23 @@ def create_preglobal_es_22a(es_22a_raw: bytes, counter: int):
   return 0x22A, bytes(dat), CanBus.main
 
 
-def create_preglobal_brake_type(brake_type_raw: bytes, cam_brake_active: bool):
+def create_preglobal_brake_type(brake_type_raw: bytes, cam_brake_active: bool, cam_brake_lights: bool):
   """The car's Brake_Type (0xD3) for the camera, saying the camera's own cruise brake request.
 
   EyeSight faults ~0.5 s after Brake_Cruise_On (bit 42) stops following its ES_Brake, and ~1 s
   after Brake_Light (bit 21) comes on while its ES_Brake is inactive and the pedal is up
-  (route 00000047: light on at 89.57 s, fault at 90.64 s). So the light bit also follows the
-  camera, unless the driver's own pedal is down. Everything else is the car's frame, counter
-  included. The frame keeps odd parity in bit 7.
+  (route 00000047: light on at 89.57 s, fault at 90.64 s). The light bit follows the camera's
+  Cruise_Brake_Lights, not Cruise_Brake_Active: in stock route 0000002f the car's Brake_Light
+  is 0 on 96.5% of gentle-braking frames (active=1, lights=0) and 1 on 98.6% of frames once
+  Cruise_Brake_Lights sets. The driver's pedal bit also forces the light. Everything else is
+  the car's frame, counter included. The frame keeps odd parity in bit 7.
   """
   dat = bytearray(brake_type_raw)
   if cam_brake_active:
     dat[5] |= 1 << 2
   else:
     dat[5] &= ~(1 << 2)
-  if cam_brake_active or dat[5] & (1 << 6):
+  if cam_brake_lights or dat[5] & (1 << 6):
     dat[2] |= 1 << 5
   else:
     dat[2] &= ~(1 << 5)
