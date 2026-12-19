@@ -58,17 +58,27 @@ class CarControllerParams:
   BRAKE_LOOKUP_BP = [-3.5, 0]
   BRAKE_LOOKUP_V = [BRAKE_MAX, BRAKE_MIN]
 
-  # Pre-global Forester EyeSight, from a stock ACC drive. 808 is no power.
-  # About 2500 holds speed, about 4000 is a strong accel. Brake stays 0 until
-  # the slowdown is past a throttle cut, then about 130 at -1 m/s^2 and 280 at -2.
+  # Pre-global Forester EyeSight. 808 is no power.
+  # Speed-dependent throttle hold and gain from stock Forester ACC measurements (mpurnell1):
+  # a flat 2500 hold over-commanded ~680 counts at low speed (route 0000004c launched at 2.9 m/s^2
+  # on a 1.0 m/s^2 request, winding ki negative and causing a sag).
   PG_THROTTLE_INACTIVE = 808
   PG_THROTTLE_MAX = 4000
   PG_BRAKE_MAX = 450
-  # Below zero accel the throttle ramps down to 808, as EyeSight does before it starts braking.
-  PG_THROTTLE_LOOKUP_BP = [-0.5, 0, 2]
-  PG_THROTTLE_LOOKUP_V = [PG_THROTTLE_INACTIVE, 2500, PG_THROTTLE_MAX]
+  PG_THROTTLE_HOLD_BP = [0.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0, 28.0, 30.0, 32.0, 34.0, 36.0, 38.0]
+  PG_THROTTLE_HOLD_V = [1818, 1876, 1958, 1980, 2119, 2157, 2267, 2467, 2608, 2636, 2701, 2765, 2883, 2999, 3142, 3203, 3216]
+  PG_THROTTLE_GAIN_BP = [3.0, 5.5, 8.0, 11.0, 15.5, 21.5]
+  PG_THROTTLE_GAIN_V = [480, 615, 600, 895, 650, 780]
+  PG_THROTTLE_DECEL_FLOOR = 0.5  # m/s^2 below 0 where throttle reaches PG_THROTTLE_INACTIVE
   PG_BRAKE_LOOKUP_BP = [-3.5, -2.5, -2.0, -1.0, -0.4, 0]
   PG_BRAKE_LOOKUP_V = [PG_BRAKE_MAX, 360, 280, 130, 0, 0]
+  # Below walking pace, torque-converter creep overpowers the mid-speed brake map (route 0000004c
+  # crept at 1.2 m/s with 24 counts). Floor the brake while decelerating, ramped by speed and time.
+  PG_CRAWL_BRAKE_BP = [0.8, 1.5]  # m/s
+  PG_CRAWL_BRAKE_V = [130.0, 0.0]
+  PG_CRAWL_BRAKE_RATE = 130.0 / 0.39  # counts/s
+  PG_DECEL_REQ_ON = -0.05  # m/s^2
+  PG_DECEL_REQ_OFF = 0.35  # m/s^2
 
 
 class SubaruSafetyFlags(IntFlag):

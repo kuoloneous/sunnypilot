@@ -1,7 +1,7 @@
 import math
 import numpy as np
 from opendbc.can import CANPacker
-from opendbc.car import ACCELERATION_DUE_TO_GRAVITY, Bus, DT_CTRL, make_tester_present_msg
+from opendbc.car import ACCELERATION_DUE_TO_GRAVITY, Bus, DT_CTRL, make_tester_present_msg, rate_limit
 from opendbc.car.common.filter_simple import FirstOrderFilter
 from opendbc.car.lateral import apply_driver_steer_torque_limits, common_fault_avoidance
 from opendbc.car.interfaces import CarControllerBase
@@ -35,6 +35,8 @@ class CarController(CarControllerBase, SnGCarController):
     self.pg_leaving_hold = False
     self.pg_gas_tap_frames = 0
     self.pg_low_speed_mode = False
+    self.pg_decel_req = False
+    self.pg_crawl_floor = 0.0
     # Raw pitch is noisy enough to chatter the throttle; grade changes slowly.
     self.pg_pitch = FirstOrderFilter(0.0, 0.5, DT_CTRL)
     self.steer_rate_counter = 0
@@ -152,8 +154,27 @@ class CarController(CarControllerBase, SnGCarController):
             if CS.out.standstill:
               accel_grade = min(accel_grade, 0.0)
             accel_ff = actuators.accel + accel_grade
-            cruise_throttle = int(np.interp(accel_ff, CarControllerParams.PG_THROTTLE_LOOKUP_BP, CarControllerParams.PG_THROTTLE_LOOKUP_V))
+
+            thr_hold = float(np.interp(CS.out.vEgo, CarControllerParams.PG_THROTTLE_HOLD_BP, CarControllerParams.PG_THROTTLE_HOLD_V))
+            if accel_ff >= 0.0:
+              thr_gain = float(np.interp(CS.out.vEgo, CarControllerParams.PG_THROTTLE_GAIN_BP, CarControllerParams.PG_THROTTLE_GAIN_V))
+              cruise_throttle = int(round(thr_hold + accel_ff * thr_gain))
+            else:
+              cruise_throttle = int(round(thr_hold + accel_ff * (thr_hold - CarControllerParams.PG_THROTTLE_INACTIVE) / CarControllerParams.PG_THROTTLE_DECEL_FLOOR))
+
             cruise_brake = int(np.interp(accel_ff, CarControllerParams.PG_BRAKE_LOOKUP_BP, CarControllerParams.PG_BRAKE_LOOKUP_V))
+            # Crawl brake floor: below walking pace, torque-converter creep overpowers the
+            # mid-speed brake map. Keyed on planner accel so uphill grade doesn't disable it.
+            if self.pg_decel_req:
+              self.pg_decel_req = actuators.accel < CarControllerParams.PG_DECEL_REQ_OFF
+            else:
+              self.pg_decel_req = actuators.accel < CarControllerParams.PG_DECEL_REQ_ON
+            crawl_target = float(np.interp(CS.out.vEgo, CarControllerParams.PG_CRAWL_BRAKE_BP,
+                                           CarControllerParams.PG_CRAWL_BRAKE_V)) if self.pg_decel_req else 0.0
+            crawl_step = CarControllerParams.PG_CRAWL_BRAKE_RATE * (DT_CTRL * 5)
+            self.pg_crawl_floor = rate_limit(crawl_target, self.pg_crawl_floor, -crawl_step, crawl_step)
+            cruise_brake = max(cruise_brake, int(round(self.pg_crawl_floor)))
+
             cruise_throttle = int(np.clip(cruise_throttle, CarControllerParams.PG_THROTTLE_INACTIVE, CarControllerParams.PG_THROTTLE_MAX))
             cruise_brake = int(np.clip(cruise_brake, 0, CarControllerParams.PG_BRAKE_MAX))
             # The brake lookup is zero for accel > -0.4, so gentle-follow demand (~-0.35)
@@ -186,6 +207,8 @@ class CarController(CarControllerBase, SnGCarController):
             cruise_throttle = CarControllerParams.PG_THROTTLE_INACTIVE
             cruise_brake = 0
             self.pg_leaving_hold = False
+            self.pg_decel_req = False
+            self.pg_crawl_floor = 0.0
           self.pg_brake_last = cruise_brake
           self.pg_throttle_last = cruise_throttle
           cruise_rpm = int(np.clip(CS.es_status_msg.get("Cruise_RPM", 0), 0, 4000))

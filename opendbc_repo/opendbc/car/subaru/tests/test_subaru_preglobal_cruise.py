@@ -493,6 +493,25 @@ class TestSubaruPreglobalBrakeConsistency:
     ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL)
     assert list(ci.CP.longitudinalTuning.kiV) == [0.0]
 
+  def test_low_speed_throttle_hold_is_softer_than_highway(self):
+    # Route 0000004c: flat 2500 hold launched at 2.9 m/s^2 off the line.
+    _, low_thr = self.long_cmd_at(1.0, 1.0)
+    _, hwy_thr = self.long_cmd_at(20.0, 1.0)
+    assert low_thr < 2500
+    assert hwy_thr > low_thr + 500
+
+  def test_crawl_brake_floor_finishes_low_speed_stop(self):
+    # Route 0000004c: at 1.2 m/s with gentle decel, mid-speed map gave too little brake.
+    mid_brake, _ = self.long_cmd_at(5.0, -0.35)
+    crawl_brake, crawl_thr = self.long_cmd_at(0.8, -0.35)
+    assert crawl_brake == 130
+    assert crawl_brake > mid_brake
+    assert crawl_thr == 808
+    # Pull-away releases crawl floor
+    go_brake, go_thr = self.long_cmd_at(0.8, 0.5)
+    assert go_brake == 0
+    assert go_thr > 1800
+
   def test_brake_pressure_onset_ramps_like_stock(self):
     # Routes 00000040/41: a 0 -> 25 first frame preceded the ECU cancelling cruise.
     # Stock onsets start at 5-8 and never rise faster than ~550/s.
