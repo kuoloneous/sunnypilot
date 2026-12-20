@@ -73,7 +73,26 @@ class CarControllerParams:
   PG_THROTTLE_HOLD_V = [1818, 1876, 2020, 2100, 2220, 2350, 2430, 2460, 2490, 2540, 2600, 2620, 2680, 2850, 3000, 3100, 3150]
   PG_THROTTLE_GAIN_BP = [3.0, 5.5, 8.0, 11.0, 15.5, 21.5]
   PG_THROTTLE_GAIN_V = [480, 615, 600, 895, 650, 780]
-  PG_THROTTLE_DECEL_FLOOR = 0.5  # m/s^2 below 0 where throttle reaches PG_THROTTLE_INACTIVE
+  # Decel magnitude (m/s^2) at which Cruise_Throttle reaches 808. Camera behavior.
+  # Stock 0000002f: below 8 m/s EyeSight ACC is not engaged, so that band keeps the
+  # global starting shape (closed by ~0.15). From 15 m/s up, median throttle on that
+  # route is already 808 by about -0.5 to -0.7. Not an engine-table fit.
+  PG_THROTTLE_DECEL_FLOOR_BP = [5.0, 8.0, 11.0, 15.0, 20.0]
+  PG_THROTTLE_DECEL_FLOOR_V = [0.15, 0.25, 0.40, 0.70, 0.70]
+  # Closed-throttle decel credit. NOT the 2021 NA Forester coastdown. No XT coastdown
+  # yet (both pedals up, cruise off, grade removed). A shut-throttle 2.0 turbo is in
+  # the Ascent 2.4T range, about -0.05 to -0.25; over-crediting skips brake the turbo
+  # never produces. Placeholder until that coastdown exists.
+  PG_THR_DECEL_BP = [0.0, 1.0, 3.0, 5.0, 7.0, 9.0, 12.0, 16.0, 20.0, 24.0, 28.0]
+  PG_THR_DECEL_V = [0.25, 0.21, 0.0, 0.0, 0.0, -0.05, -0.05, -0.10, -0.15, -0.20, -0.25]
+  # Near a stop the hold table drives against the crawl brake. Cut the throttle while
+  # a decel is latched, ramped out by 3 m/s.
+  PG_THR_DECEL_CUT_BP = [1.0, 3.0]
+  PG_THR_DECEL_CUT_V = [0.0, 1.0]
+  # Replaces the -0.3 / 25-count floor. Engage above 30, release below 12, so a demand
+  # parked on one threshold does not toggle the brake and the brake lights.
+  PG_BRAKE_DEADBAND = 30
+  PG_BRAKE_DEADBAND_RELEASE = 12
   # Cruise_RPM is the other half of the throttle pair (CVT ratio request): compute it
   # from the same measured tables instead of echoing EyeSight's, which sits at 3000+
   # at 45-50 mph under our fiction (route 0000004c steady-state median 3068) and spins
@@ -87,8 +106,9 @@ class CarControllerParams:
   PG_RPM_RATE_DOWN = 400.0
   PG_RPM_MIN = 600
   PG_RPM_MAX = 4000
-  PG_BRAKE_LOOKUP_BP = [-3.5, -2.5, -2.0, -1.0, -0.4, 0]
-  PG_BRAKE_LOOKUP_V = [PG_BRAKE_MAX, 360, 280, 130, 0, 0]
+  # Continuous to zero. The old map stayed at 0 until -0.4 and then jumped.
+  PG_BRAKE_LOOKUP_BP = [-3.5, -2.5, -2.0, -1.0, 0.0]
+  PG_BRAKE_LOOKUP_V = [PG_BRAKE_MAX, 360, 280, 130, 0]
   # Below walking pace, torque-converter creep overpowers the mid-speed brake map (route 0000004c
   # crept at 1.2 m/s with 24 counts). Floor the brake while decelerating, ramped by speed and time.
   PG_CRAWL_BRAKE_BP = [0.8, 1.5]  # m/s

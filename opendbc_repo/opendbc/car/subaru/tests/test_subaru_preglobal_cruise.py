@@ -467,8 +467,13 @@ class TestSubaruPreglobalBrakeConsistency:
 
   def test_no_low_speed_brake_pressure_boost(self):
     # Route 0000004a: the old x1.25 below 8 m/s overbraked a stop behind a lead by ~40%.
-    assert self.long_cmd_at(20.0, -2.0)[:2] == (280, 808)
-    assert self.long_cmd_at(5.0, -2.0)[:2] == (280, 808)
+    # The law now credits only the closed-throttle decel, so pressure is the remainder,
+    # not a flat 280, and it is not scaled up at low speed.
+    low_brake, low_thr, _ = self.long_cmd_at(5.0, -2.0)
+    hwy_brake, hwy_thr, _ = self.long_cmd_at(20.0, -2.0)
+    assert low_thr == 808 and hwy_thr == 808
+    assert low_brake > 200 and hwy_brake > 200
+    assert low_brake != 350 and hwy_brake != 350
 
   def test_uphill_gentle_decel_is_drive_not_brake(self):
     # Route 0000004a: -0.45 on a ~4 deg climb was braked to a stop.
@@ -558,17 +563,19 @@ class TestSubaruPreglobalBrakeConsistency:
          patch(base + "create_preglobal_es_dashstatus", lambda *a, **k: (0x163, b"\0" * 8, 0)), \
          patch(base + "create_preglobal_es_static_1", lambda *a, **k: (0x325, b"\0" * 8, 0)), \
          patch(base + "create_preglobal_es_22a", lambda *a, **k: (0x22A, b"\0" * 8, 0)):
-      for _ in range(120):
+      for _ in range(200):
         ci.apply(CC, structs.CarControlSP(), 0)
-    assert sent[0] == 8
+    onset = next(b for b in sent if b > 0)
+    assert onset <= 8
     assert all(b - a <= 25 for a, b in zip(sent, sent[1:]))
-    assert sent[-1] == 450
+    # Full request, throttle shut: credit is the small closed-throttle term, so the
+    # settled pressure is just under the 450 cap rather than the old uncredited 450.
+    assert 400 < sent[-1] <= 450
 
   def test_gentle_follow_demand_claims_brake(self):
-    # Route 0000003f: gentle-follow demand (~-0.35) dwelled at TX throttle ~1135 with zero
-    # brake pressure (brake lookup deadband above -0.4) and the ECU cancelled cruise.
-    # The controller floors brake pressure below -0.3 so that band is a gentle brake
-    # with throttle inactive.
+    # Route 0000003f: gentle-follow demand (~-0.35) dwelled with zero brake pressure
+    # and the ECU cancelled cruise. The deadband replaces the -0.3 / 25-count floor:
+    # a remainder above the deadband is a real brake, and a small request stays off.
     def fiction_at(accel):
       ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL, alpha_long=True)
       seen = {}
@@ -601,17 +608,57 @@ class TestSubaruPreglobalBrakeConsistency:
            patch(base + "create_preglobal_es_dashstatus", lambda *a, **k: (0x163, b"\0" * 8, 0)), \
            patch(base + "create_preglobal_es_static_1", lambda *a, **k: (0x325, b"\0" * 8, 0)), \
            patch(base + "create_preglobal_es_22a", lambda *a, **k: (0x22A, b"\0" * 8, 0)):
-        for _ in range(6):
+        for _ in range(80):  # past the accel rate limit
           ci.apply(CC, structs.CarControlSP(), 0)
       return seen["thr"], seen["brake"]
 
-    # in the old deadband: gentle brake claimed, throttle inactive
-    assert fiction_at(-0.35) == (808, True)
-    # above the band: throttle path unchanged
-    thr, brake = fiction_at(-0.2)
-    assert thr > 808 and brake is False
+    # Gentle follow at highway speed closes the throttle part way and brakes the remainder.
+    thr, brake = fiction_at(-0.35)
+    assert brake is True
+    assert thr < 2460
     thr, brake = fiction_at(0.3)
     assert thr > 808 and brake is False
+
+  def test_brake_deadband_hysteresis_replaces_floor(self):
+    # A request whose remainder is under the engage deadband must not apply the old
+    # 25-count floor, and throttle is not forced to 808 just because brake is off.
+    brake, thr, _ = self.long_cmd_at(20.0, -0.05)
+    assert brake == 0
+    assert thr > 808
+
+  def test_low_speed_accel_rate_is_tighter_than_highway(self):
+    # TEST CONSTANT PG_ACCEL_RATE_LIMIT_LOW. One 20 Hz step from rest.
+    def first_accel(v_ego):
+      ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL, alpha_long=True)
+      ci.CS.out = structs.CarState()
+      ci.CS.out.cruiseState.enabled = True
+      ci.CS.out.cruiseState.available = True
+      ci.CS.out.vEgo = v_ego
+      ci.CS.ready = True
+      ci.CS.cruise_button = 0
+      ci.CS.es_distance_msg = defaultdict(int)
+      ci.CS.es_brake_msg = defaultdict(int)
+      ci.CS.es_status_msg = defaultdict(int)
+      ci.CS.es_dashstatus_raw = bytes(8)
+      ci.CS.es_22a_raw = bytes(8)
+      CC = structs.CarControl()
+      CC.longActive = True
+      CC.actuators.accel = 2.0
+      CC = CC.as_reader()
+      base = "opendbc.car.subaru.carcontroller.subarucan."
+      with patch(base + "create_preglobal_es_distance", lambda *a, **k: (0, b"", 0)), \
+           patch(base + "create_preglobal_es_brake", lambda *a, **k: (0, b"", 0)), \
+           patch(base + "create_preglobal_es_status", lambda *a, **k: (0, b"", 0)), \
+           patch(base + "create_preglobal_es_dashstatus", lambda *a, **k: (0x163, b"\0" * 8, 0)), \
+           patch(base + "create_preglobal_es_static_1", lambda *a, **k: (0x325, b"\0" * 8, 0)), \
+           patch(base + "create_preglobal_es_22a", lambda *a, **k: (0x22A, b"\0" * 8, 0)):
+        ci.apply(CC, structs.CarControlSP(), 0)
+      return ci.CC.pg_accel_last
+
+    # Same +2.0 request, one 20 Hz frame from rest. Highway uses the 4.0 m/s^2/s
+    # backstop; under 15 m/s the tighter test cap admits less.
+    assert first_accel(8.0) == pytest.approx(1.75 * 0.05)
+    assert first_accel(20.0) == pytest.approx(4.0 * 0.05)
 
 
 # stock car frames from route 0000002f (odd parity, Brake_Cruise_On clear)

@@ -18,6 +18,12 @@ CANCEL_HOLDOFF_FRAMES = 15  # 150 ms. Don't cancel cruise right after the driver
 PG_GAS_TAP_PEDAL = 5  # raw Throttle_Pedal; the camera starts releasing its standstill hold at 2
 PG_GAS_TAP_MAX_FRAMES = 200  # 2 s
 PG_GRADE_FF_MAX = 1.5  # m/s^2
+PG_ACCEL_RATE_LIMIT = 4.0  # m/s^2/s, backstop for the engage edge
+# TEST CONSTANT. Below ~15 m/s the FA20DIT wastegate integrator winds on a jump this
+# large and boost arrives late. Tighten only under that speed; highway planning stays
+# on the 4.0 backstop. Revisit after a drive.
+PG_ACCEL_RATE_LIMIT_LOW = 1.75  # m/s^2/s
+PG_ACCEL_RATE_LOW_SPEED = 15.0  # m/s
 
 
 class CarController(CarControllerBase, SnGCarController):
@@ -38,6 +44,8 @@ class CarController(CarControllerBase, SnGCarController):
     self.pg_decel_req = False
     self.pg_crawl_floor = 0.0
     self.pg_rpm_last = None
+    self.pg_accel_last = 0.0
+    self.pg_braking = False
     # Raw pitch is noisy enough to chatter the throttle; grade changes slowly.
     self.pg_pitch = FirstOrderFilter(0.0, 0.5, DT_CTRL)
     self.steer_rate_counter = 0
@@ -146,6 +154,20 @@ class CarController(CarControllerBase, SnGCarController):
 
         if self.CP.openpilotLongitudinalControl:
           if CC.longActive and not CS.out.gasPressed:
+            dt = DT_CTRL * 5  # this block runs at 20 Hz
+            # 4 m/s^2/s is only the engage-edge backstop. Under ~15 m/s the turbo will
+            # not track a jump that large. TEST CONSTANT: see PG_ACCEL_RATE_LIMIT_LOW.
+            rate = PG_ACCEL_RATE_LIMIT_LOW if CS.out.vEgo < PG_ACCEL_RATE_LOW_SPEED else PG_ACCEL_RATE_LIMIT
+            accel = rate_limit(actuators.accel, self.pg_accel_last, -rate * dt, rate * dt)
+            self.pg_accel_last = accel
+
+            # Latched on the planner request, not accel_ff: uphill grade is positive and
+            # would clear the latch exactly where the throttle cut and crawl floor are needed.
+            if self.pg_decel_req:
+              self.pg_decel_req = accel < CarControllerParams.PG_DECEL_REQ_OFF
+            else:
+              self.pg_decel_req = accel < CarControllerParams.PG_DECEL_REQ_ON
+
             # The lookups are for flat ground. Route 0000004a: on a ~4 deg climb a -0.45
             # request was sent as a light brake and gravity made it -1.2 to -1.8, down to
             # a stop. Pitch is positive uphill, where the car needs more drive.
@@ -154,51 +176,61 @@ class CarController(CarControllerBase, SnGCarController):
             # Stopped, grade may only add brake: easing the hold uphill risks a rollback.
             if CS.out.standstill:
               accel_grade = min(accel_grade, 0.0)
-            accel_ff = actuators.accel + accel_grade
+            accel_ff = accel + accel_grade
 
-            thr_hold = float(np.interp(CS.out.vEgo, CarControllerParams.PG_THROTTLE_HOLD_BP, CarControllerParams.PG_THROTTLE_HOLD_V))
-            if accel_ff >= 0.0:
-              thr_gain = float(np.interp(CS.out.vEgo, CarControllerParams.PG_THROTTLE_GAIN_BP, CarControllerParams.PG_THROTTLE_GAIN_V))
-              cruise_throttle = int(round(thr_hold + accel_ff * thr_gain))
-            else:
-              cruise_throttle = int(round(thr_hold + accel_ff * (thr_hold - CarControllerParams.PG_THROTTLE_INACTIVE) / CarControllerParams.PG_THROTTLE_DECEL_FLOOR))
-
-            cruise_brake = int(np.interp(accel_ff, CarControllerParams.PG_BRAKE_LOOKUP_BP, CarControllerParams.PG_BRAKE_LOOKUP_V))
-            # Crawl brake floor: below walking pace, torque-converter creep overpowers the
-            # mid-speed brake map. Keyed on planner accel so uphill grade doesn't disable it.
-            if self.pg_decel_req:
-              self.pg_decel_req = actuators.accel < CarControllerParams.PG_DECEL_REQ_OFF
-            else:
-              self.pg_decel_req = actuators.accel < CarControllerParams.PG_DECEL_REQ_ON
-            crawl_target = float(np.interp(CS.out.vEgo, CarControllerParams.PG_CRAWL_BRAKE_BP,
-                                           CarControllerParams.PG_CRAWL_BRAKE_V)) if self.pg_decel_req else 0.0
-            crawl_step = CarControllerParams.PG_CRAWL_BRAKE_RATE * (DT_CTRL * 5)
-            self.pg_crawl_floor = rate_limit(crawl_target, self.pg_crawl_floor, -crawl_step, crawl_step)
-            cruise_brake = max(cruise_brake, int(round(self.pg_crawl_floor)))
-
-            # CVT ratio request, computed with the throttle pair instead of echoing
-            # EyeSight's Cruise_RPM (~3000+ at 45-50 mph under our fiction). Slew
-            # limited like stock: fast up, gentle down.
+            # RPM is the spool actuator: raise Cruise_RPM with a positive accel before
+            # adding throttle counts. Slew stays 2000/s up, 400/s down.
             rpm_hold = float(np.interp(CS.out.vEgo, CarControllerParams.PG_RPM_HOLD_BP, CarControllerParams.PG_RPM_HOLD_V))
             rpm_gain = float(np.interp(CS.out.vEgo, CarControllerParams.PG_RPM_GAIN_BP, CarControllerParams.PG_RPM_GAIN_V)) \
               if accel_ff >= 0.0 else CarControllerParams.PG_RPM_GAIN_DOWN
             if self.pg_rpm_last is None:
               self.pg_rpm_last = rpm_hold
-            dt = DT_CTRL * 5  # this block runs at 20 Hz
             self.pg_rpm_last = rate_limit(rpm_hold + accel_ff * rpm_gain, self.pg_rpm_last,
                                           -CarControllerParams.PG_RPM_RATE_DOWN * dt, CarControllerParams.PG_RPM_RATE_UP * dt)
             cruise_rpm = int(np.clip(round(self.pg_rpm_last), CarControllerParams.PG_RPM_MIN, CarControllerParams.PG_RPM_MAX))
 
+            thr_hold = float(np.interp(CS.out.vEgo, CarControllerParams.PG_THROTTLE_HOLD_BP, CarControllerParams.PG_THROTTLE_HOLD_V))
+            if accel_ff >= 0.0:
+              # No throttle step. On this turbo a 173-447 count step is an unreachable
+              # boost target at 1200-1700 rpm.
+              thr_gain = float(np.interp(CS.out.vEgo, CarControllerParams.PG_THROTTLE_GAIN_BP, CarControllerParams.PG_THROTTLE_GAIN_V))
+              thr_raw = thr_hold + accel_ff * thr_gain
+            else:
+              floor_at = float(np.interp(CS.out.vEgo, CarControllerParams.PG_THROTTLE_DECEL_FLOOR_BP,
+                                         CarControllerParams.PG_THROTTLE_DECEL_FLOOR_V))
+              thr_raw = thr_hold + accel_ff * (thr_hold - CarControllerParams.PG_THROTTLE_INACTIVE) / floor_at
+            if self.pg_decel_req:
+              keep = float(np.interp(CS.out.vEgo, CarControllerParams.PG_THR_DECEL_CUT_BP,
+                                     CarControllerParams.PG_THR_DECEL_CUT_V))
+              thr_raw = CarControllerParams.PG_THROTTLE_INACTIVE + (thr_raw - CarControllerParams.PG_THROTTLE_INACTIVE) * keep
+            cruise_throttle = int(round(thr_raw))
+
+            # Brake only the remainder after crediting the decel the throttle has actually
+            # closed. A throttle near hold is not slowing the car and is not credited.
+            thr_span = max(thr_hold - CarControllerParams.PG_THROTTLE_INACTIVE, 1.0)
+            thr_closed = float(np.clip((thr_hold - cruise_throttle) / thr_span, 0.0, 1.0))
+            accel_thr_min = float(np.interp(CS.out.vEgo, CarControllerParams.PG_THR_DECEL_BP,
+                                            CarControllerParams.PG_THR_DECEL_V)) * thr_closed
+            brake_accel = min(0.0, accel_ff - accel_thr_min)
+            cruise_brake = int(round(np.interp(brake_accel, CarControllerParams.PG_BRAKE_LOOKUP_BP,
+                                               CarControllerParams.PG_BRAKE_LOOKUP_V)))
+            threshold = CarControllerParams.PG_BRAKE_DEADBAND_RELEASE if self.pg_braking else CarControllerParams.PG_BRAKE_DEADBAND
+            if cruise_brake < threshold:
+              cruise_brake = 0
+            self.pg_braking = cruise_brake > 0
+
+            # Crawl brake floor: below walking pace, torque-converter creep overpowers the
+            # mid-speed brake map. Keyed on the planner request so uphill grade doesn't disable it.
+            crawl_target = float(np.interp(CS.out.vEgo, CarControllerParams.PG_CRAWL_BRAKE_BP,
+                                           CarControllerParams.PG_CRAWL_BRAKE_V)) if self.pg_decel_req else 0.0
+            crawl_step = CarControllerParams.PG_CRAWL_BRAKE_RATE * dt
+            self.pg_crawl_floor = rate_limit(crawl_target, self.pg_crawl_floor, -crawl_step, crawl_step)
+            cruise_brake = max(cruise_brake, int(round(self.pg_crawl_floor)))
+
             cruise_throttle = int(np.clip(cruise_throttle, CarControllerParams.PG_THROTTLE_INACTIVE, CarControllerParams.PG_THROTTLE_MAX))
             cruise_brake = int(np.clip(cruise_brake, 0, CarControllerParams.PG_BRAKE_MAX))
-            # The brake lookup is zero for accel > -0.4, so gentle-follow demand (~-0.35)
-            # left the fiction at throttle ~1100-1500 with no brake pressure. Route
-            # 0000003f dropped cruise while dwelling there; floor the pressure so that band
-            # is a gentle brake with throttle inactive instead.
-            if accel_ff < -0.3 and cruise_brake == 0:
-              cruise_brake = 25
             # Stock never steps pressure: every brake onset starts at 5-8 and rises at most
-            # ~550/s. Match that so the first frame is never a 0 -> 25+ jump.
+            # ~550/s. Match that so the first frame is never a 0 -> 25+ jump. After the deadband.
             brake_limit = 8 if self.pg_brake_last == 0 else self.pg_brake_last + 25
             cruise_brake = min(cruise_brake, brake_limit)
 
@@ -213,8 +245,7 @@ class CarController(CarControllerBase, SnGCarController):
               self.pg_leaving_hold = False
             if cam_acc_braking and cam_brake > cruise_brake and not self.pg_leaving_hold:
               cruise_brake = min(cam_brake, CarControllerParams.PG_BRAKE_MAX)
-
-            if cruise_brake > 0:
+              # Do not drive against the camera's brake.
               cruise_throttle = CarControllerParams.PG_THROTTLE_INACTIVE
           else:
             # 808 is what EyeSight holds with cruise off. Gas override keeps the driver's pedal.
@@ -224,6 +255,8 @@ class CarController(CarControllerBase, SnGCarController):
             self.pg_decel_req = False
             self.pg_crawl_floor = 0.0
             self.pg_rpm_last = None
+            self.pg_accel_last = 0.0
+            self.pg_braking = False
             cruise_rpm = int(np.interp(CS.out.vEgo, CarControllerParams.PG_RPM_HOLD_BP, CarControllerParams.PG_RPM_HOLD_V))
           self.pg_brake_last = cruise_brake
           self.pg_throttle_last = cruise_throttle
