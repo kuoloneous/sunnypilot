@@ -531,6 +531,57 @@ class TestSubaruPreglobalBrakeConsistency:
     _, _, acc_rpm = self.long_cmd_at(20.0, 1.0)
     assert 1800 < acc_rpm < 2600
 
+  def test_cruise_rpm_ignores_grade_and_caps_boost(self):
+    # Route 0000004e seg3/seg11: steady uphill grade FF drove Cruise_RPM to 2158-3000+
+    # while barely accelerating. RPM gain tracks planner accel only and caps above hold.
+    _, _, flat_rpm = self.long_cmd_at(20.0, 0.0, pitch=0.0)
+    _, _, climb_rpm = self.long_cmd_at(20.0, 0.0, pitch=0.06)
+    assert climb_rpm == flat_rpm
+    _, _, max_rpm = self.long_cmd_at(20.0, 2.0, pitch=0.0)
+    assert max_rpm <= flat_rpm + 605
+
+  def test_standstill_resume_releases_crawl_floor_immediately(self):
+    # Route 0000004e seg2/seg8/seg20: waiting for accel > 0.35 and the 0.39 s crawl-floor
+    # ramp pinned the camera brake ~0.5 s after the planner asked to go.
+    ci = make_ci(CAR.SUBARU_FORESTER_PREGLOBAL, alpha_long=True)
+    ci.CS.out = structs.CarState()
+    ci.CS.out.cruiseState.enabled = True
+    ci.CS.out.cruiseState.available = True
+    ci.CS.out.vEgo = 0.0
+    ci.CS.out.standstill = True
+    ci.CS.ready = True
+    ci.CS.cruise_button = 0
+    ci.CS.es_distance_msg = defaultdict(int)
+    ci.CS.es_brake_msg = defaultdict(int, {"Brake_Pressure": 300, "Cruise_Brake_Active": 1})
+    ci.CS.es_status_msg = defaultdict(int)
+    ci.CS.es_dashstatus_raw = bytes(8)
+    ci.CS.es_22a_raw = bytes(8)
+    seen = {}
+    base = "opendbc.car.subaru.carcontroller.subarucan."
+    with patch(base + "create_preglobal_es_distance", lambda p, cb, msg, ct=None, ba=None, **k: (seen.update(thr=ct), (0, b"", 0))[1]), \
+         patch(base + "create_preglobal_es_brake", lambda p, msg, act, bv: (seen.update(brk=bv), (0, b"", 0))[1]), \
+         patch(base + "create_preglobal_es_status", lambda *a, **k: (0, b"", 0)), \
+         patch(base + "create_preglobal_es_dashstatus", lambda *a, **k: (0x163, b"\0" * 8, 0)), \
+         patch(base + "create_preglobal_es_static_1", lambda *a, **k: (0x325, b"\0" * 8, 0)), \
+         patch(base + "create_preglobal_es_22a", lambda *a, **k: (0x22A, b"\0" * 8, 0)):
+      cc_stop = structs.CarControl()
+      cc_stop.longActive = True
+      cc_stop.actuators.accel = -2.0
+      cc_stop = cc_stop.as_reader()
+      for _ in range(50):
+        ci.apply(cc_stop, structs.CarControlSP(), 0)
+      assert seen["brk"] > 0
+
+      cc_go = structs.CarControl()
+      cc_go.longActive = True
+      cc_go.actuators.accel = 0.15
+      cc_go = cc_go.as_reader()
+      # First 20 Hz step after planner asks to go releases brake and applies throttle immediately.
+      for _ in range(5):
+        ci.apply(cc_go, structs.CarControlSP(), 0)
+      assert seen["brk"] == 0
+      assert seen["thr"] > 808
+
   def test_brake_pressure_onset_ramps_like_stock(self):
     # Routes 00000040/41: a 0 -> 25 first frame preceded the ECU cancelling cruise.
     # Stock onsets start at 5-8 and never rise faster than ~550/s.

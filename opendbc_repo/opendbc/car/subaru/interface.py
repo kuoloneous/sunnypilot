@@ -134,6 +134,7 @@ class CarInterface(CarInterfaceBase):
       # Raw throttle/brake counts with no car-side feedback: without ki any lookup error is a
       # permanent offset. Route 0000004a correlates request to achieved accel best at 0.5-1.0 s.
       ret.longitudinalActuatorDelay = 0.6
+      ret.vEgoStopping = 1.0  # enter stopping state earlier on e2e light stops (route 0000004e seg3)
       ret.longitudinalTuning.kiBP = [0., 5., 35.]
       ret.longitudinalTuning.kiV = [0.25, 0.25, 0.2]
 

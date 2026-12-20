@@ -158,7 +158,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     output_a_target_mpc, output_should_stop_mpc = get_accel_from_plan(self.v_desired_trajectory, self.a_desired_trajectory, CONTROL_N_T_IDX,
                                                                         action_t=action_t, vEgoStopping=self.CP.vEgoStopping)
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration
-    output_should_stop_e2e = sm['modelV2'].action.shouldStop
+    output_should_stop_e2e = sm['modelV2'].action.shouldStop or (v_ego < self.CP.vEgoStopping and output_a_target_e2e < -0.2)
 
     if self.is_e2e(sm):
       output_a_target = min(output_a_target_e2e, output_a_target_mpc)

@@ -102,6 +102,7 @@ class CarControllerParams:
   PG_RPM_GAIN_BP = [3.0, 5.5, 8.0, 11.0, 15.5, 21.5]
   PG_RPM_GAIN_V = [210, 330, 450, 650, 1150, 1350]
   PG_RPM_GAIN_DOWN = 100
+  PG_RPM_BOOST_MAX = 600  # cap positive offset above hold; XT makes torque on boost, not revs
   PG_RPM_RATE_UP = 2000.0  # counts/s
   PG_RPM_RATE_DOWN = 400.0
   PG_RPM_MIN = 600
@@ -116,6 +117,7 @@ class CarControllerParams:
   PG_CRAWL_BRAKE_RATE = 130.0 / 0.39  # counts/s
   PG_DECEL_REQ_ON = -0.05  # m/s^2
   PG_DECEL_REQ_OFF = 0.35  # m/s^2
+  PG_STANDSTILL_RELEASE_ACCEL = 0.05  # m/s^2; release standstill hold as soon as planner asks to go
 
 
 class SubaruSafetyFlags(IntFlag):

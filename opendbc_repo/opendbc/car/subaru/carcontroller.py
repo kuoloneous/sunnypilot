@@ -158,12 +158,18 @@ class CarController(CarControllerBase, SnGCarController):
             # 4 m/s^2/s is only the engage-edge backstop. Under ~15 m/s the turbo will
             # not track a jump that large. TEST CONSTANT: see PG_ACCEL_RATE_LIMIT_LOW.
             rate = PG_ACCEL_RATE_LIMIT_LOW if CS.out.vEgo < PG_ACCEL_RATE_LOW_SPEED else PG_ACCEL_RATE_LIMIT
+            # Leaving a standstill, don't drag pg_accel_last up from -2.0 stopAccel at 1.75/s.
+            if CS.out.standstill and actuators.accel > CarControllerParams.PG_STANDSTILL_RELEASE_ACCEL and self.pg_accel_last < 0.0:
+              self.pg_accel_last = 0.0
             accel = rate_limit(actuators.accel, self.pg_accel_last, -rate * dt, rate * dt)
             self.pg_accel_last = accel
 
             # Latched on the planner request, not accel_ff: uphill grade is positive and
             # would clear the latch exactly where the throttle cut and crawl floor are needed.
-            if self.pg_decel_req:
+            # At standstill, release immediately once the planner asks to go.
+            if CS.out.standstill and actuators.accel > CarControllerParams.PG_STANDSTILL_RELEASE_ACCEL:
+              self.pg_decel_req = False
+            elif self.pg_decel_req:
               self.pg_decel_req = accel < CarControllerParams.PG_DECEL_REQ_OFF
             else:
               self.pg_decel_req = accel < CarControllerParams.PG_DECEL_REQ_ON
@@ -178,14 +184,16 @@ class CarController(CarControllerBase, SnGCarController):
               accel_grade = min(accel_grade, 0.0)
             accel_ff = accel + accel_grade
 
-            # RPM is the spool actuator: raise Cruise_RPM with a positive accel before
-            # adding throttle counts. Slew stays 2000/s up, 400/s down.
+            # RPM is the spool actuator: raise Cruise_RPM with transient planner accel
+            # (not grade FF — steady climbs should use boost/throttle, not rev the CVT).
+            # Slew stays 2000/s up, 400/s down.
             rpm_hold = float(np.interp(CS.out.vEgo, CarControllerParams.PG_RPM_HOLD_BP, CarControllerParams.PG_RPM_HOLD_V))
             rpm_gain = float(np.interp(CS.out.vEgo, CarControllerParams.PG_RPM_GAIN_BP, CarControllerParams.PG_RPM_GAIN_V)) \
-              if accel_ff >= 0.0 else CarControllerParams.PG_RPM_GAIN_DOWN
+              if accel >= 0.0 else CarControllerParams.PG_RPM_GAIN_DOWN
+            rpm_offset = min(accel * rpm_gain, CarControllerParams.PG_RPM_BOOST_MAX)
             if self.pg_rpm_last is None:
               self.pg_rpm_last = rpm_hold
-            self.pg_rpm_last = rate_limit(rpm_hold + accel_ff * rpm_gain, self.pg_rpm_last,
+            self.pg_rpm_last = rate_limit(rpm_hold + rpm_offset, self.pg_rpm_last,
                                           -CarControllerParams.PG_RPM_RATE_DOWN * dt, CarControllerParams.PG_RPM_RATE_UP * dt)
             cruise_rpm = int(np.clip(round(self.pg_rpm_last), CarControllerParams.PG_RPM_MIN, CarControllerParams.PG_RPM_MAX))
 
@@ -221,10 +229,14 @@ class CarController(CarControllerBase, SnGCarController):
 
             # Crawl brake floor: below walking pace, torque-converter creep overpowers the
             # mid-speed brake map. Keyed on the planner request so uphill grade doesn't disable it.
+            # At standstill, drop immediately once the latch clears so resume isn't held by the 0.39 s ramp.
             crawl_target = float(np.interp(CS.out.vEgo, CarControllerParams.PG_CRAWL_BRAKE_BP,
                                            CarControllerParams.PG_CRAWL_BRAKE_V)) if self.pg_decel_req else 0.0
-            crawl_step = CarControllerParams.PG_CRAWL_BRAKE_RATE * dt
-            self.pg_crawl_floor = rate_limit(crawl_target, self.pg_crawl_floor, -crawl_step, crawl_step)
+            if CS.out.standstill and not self.pg_decel_req:
+              self.pg_crawl_floor = 0.0
+            else:
+              crawl_step = CarControllerParams.PG_CRAWL_BRAKE_RATE * dt
+              self.pg_crawl_floor = rate_limit(crawl_target, self.pg_crawl_floor, -crawl_step, crawl_step)
             cruise_brake = max(cruise_brake, int(round(self.pg_crawl_floor)))
 
             cruise_throttle = int(np.clip(cruise_throttle, CarControllerParams.PG_THROTTLE_INACTIVE, CarControllerParams.PG_THROTTLE_MAX))
