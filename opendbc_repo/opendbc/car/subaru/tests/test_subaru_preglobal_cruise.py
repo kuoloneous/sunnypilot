@@ -663,8 +663,9 @@ class TestSubaruPreglobalBrakeConsistency:
           ci.apply(CC, structs.CarControlSP(), 0)
       return seen["thr"], seen["brake"]
 
-    # Gentle follow at highway speed closes the throttle part way and brakes the remainder.
-    thr, brake = fiction_at(-0.35)
+    # Gentle follow at highway speed closes the throttle part way and brakes the remainder
+    # once the remainder clears the 30-count deadband (-0.45 after crediting XT coastdown).
+    thr, brake = fiction_at(-0.45)
     assert brake is True
     assert thr < 2460
     thr, brake = fiction_at(0.3)

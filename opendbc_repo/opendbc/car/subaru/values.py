@@ -83,8 +83,11 @@ class CarControllerParams:
   # yet (both pedals up, cruise off, grade removed). A shut-throttle 2.0 turbo is in
   # the Ascent 2.4T range, about -0.05 to -0.25; over-crediting skips brake the turbo
   # never produces. Placeholder until that coastdown exists.
+  # Measured FA20DIT + TR690 closed-throttle coastdown (median raw aEgo across 81
+  # segments of routes 0000004c/4d/4e/52, ~18k samples: +0.08 at 1 m/s, +0.01 at 3,
+  # -0.08 at 5, -0.19..-0.30 at 7-9, -0.30..-0.32 at 12-20 m/s).
   PG_THR_DECEL_BP = [0.0, 1.0, 3.0, 5.0, 7.0, 9.0, 12.0, 16.0, 20.0, 24.0, 28.0]
-  PG_THR_DECEL_V = [0.25, 0.21, 0.0, 0.0, 0.0, -0.05, -0.05, -0.10, -0.15, -0.20, -0.25]
+  PG_THR_DECEL_V = [0.25, 0.10, 0.0, -0.08, -0.18, -0.24, -0.30, -0.31, -0.31, -0.33, -0.35]
   # Near a stop the hold table drives against the crawl brake. Cut the throttle while
   # a decel is latched, ramped out by 3 m/s.
   PG_THR_DECEL_CUT_BP = [1.0, 3.0]
