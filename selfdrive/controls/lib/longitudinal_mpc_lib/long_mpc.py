@@ -54,7 +54,7 @@ T_IDXS = np.array(T_IDXS_LST)
 FCW_IDXS = T_IDXS < 5.0
 T_DIFFS = np.diff(T_IDXS, prepend=[0.])
 COMFORT_BRAKE = 2.5
-STOP_DISTANCE = 8.0  # stock 6.0; vision-only lead ranging needs more margin at a stop
+STOP_DISTANCE = 6.0  # stock; was 8.0 for vision-only margin, reverted at driver request (route 00000052 pull-away hang-back)
 CRUISE_MIN_ACCEL = -1.2
 CRUISE_MAX_ACCEL = 1.6
 MIN_X_LEAD_FACTOR = 0.5
