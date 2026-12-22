@@ -72,7 +72,10 @@ class CarControllerParams:
   PG_THROTTLE_HOLD_BP = [0.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0, 28.0, 30.0, 32.0, 34.0, 36.0, 38.0]
   PG_THROTTLE_HOLD_V = [1818, 1876, 2020, 2100, 2220, 2350, 2430, 2460, 2490, 2540, 2600, 2620, 2680, 2850, 3000, 3100, 3150]
   PG_THROTTLE_GAIN_BP = [3.0, 5.5, 8.0, 11.0, 15.5, 21.5]
-  PG_THROTTLE_GAIN_V = [480, 615, 600, 895, 650, 780]
+  # Calibrated +10-25% in 5.5-21.5 m/s bands from 73 segs of routes 4e/52/53/54
+  # (achieved/requested accel ratios were 0.95@3.0, 0.82@5.5, 0.75@8.0, 0.68@11.0,
+  # 0.64@15.5, 0.53@18.5-25, 0.77@25+ m/s).
+  PG_THROTTLE_GAIN_V = [480, 675, 720, 1030, 810, 940]
   # Decel magnitude (m/s^2) at which Cruise_Throttle reaches 808. Camera behavior.
   # Stock 0000002f: below 8 m/s EyeSight ACC is not engaged, so that band keeps the
   # global starting shape (closed by ~0.15). From 15 m/s up, median throttle on that
