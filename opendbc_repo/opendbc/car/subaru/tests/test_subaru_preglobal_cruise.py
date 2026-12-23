@@ -835,3 +835,21 @@ class TestSubaruPreglobalCameraRelay:
       ci.CS.throttle_frames = [STOCK_THROTTLE]
       _, sends = ci.apply(CC, structs.CarControlSP(), 0)
       assert all(dat[0] == 0 for addr, dat, bus in sends if bus == 2 and addr == 0x140)
+
+  def test_uphill_standstill_launch_keeps_grade_ff(self):
+    ci_flat = self._setup(standstill=True)
+    ci_hill = self._setup(standstill=True)
+    ci_hill.CC.pg_pitch.x = 0.08  # ~4.6 deg uphill (~0.78 m/s^2 gravity)
+    CC = structs.CarControl()
+    CC.longActive = True
+    CC.actuators.accel = 0.5
+    CC.orientationNED = [0.0, 0.08, 0.0]
+    CC_hill = CC.as_reader()
+    CC_flat = structs.CarControl()
+    CC_flat.longActive = True
+    CC_flat.actuators.accel = 0.5
+    CC_flat = CC_flat.as_reader()
+    ci_flat.apply(CC_flat, structs.CarControlSP(), 0)
+    ci_hill.apply(CC_hill, structs.CarControlSP(), 0)
+    assert ci_hill.CC.pg_throttle_last > ci_flat.CC.pg_throttle_last + 200
+

@@ -179,8 +179,9 @@ class CarController(CarControllerBase, SnGCarController):
             # a stop. Pitch is positive uphill, where the car needs more drive.
             accel_grade = float(np.clip(math.sin(self.pg_pitch.x) * ACCELERATION_DUE_TO_GRAVITY,
                                         -PG_GRADE_FF_MAX, PG_GRADE_FF_MAX))
-            # Stopped, grade may only add brake: easing the hold uphill risks a rollback.
-            if CS.out.standstill:
+            # Holding at a stop, grade may only add brake: easing the hold uphill risks a rollback.
+            # Once leaving standstill (pg_decel_req cleared), allow uphill grade FF so launch has power.
+            if CS.out.standstill and self.pg_decel_req:
               accel_grade = min(accel_grade, 0.0)
             accel_ff = accel + accel_grade
 
