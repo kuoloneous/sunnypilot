@@ -185,13 +185,18 @@ class CarController(CarControllerBase, SnGCarController):
               accel_grade = min(accel_grade, 0.0)
             accel_ff = accel + accel_grade
 
-            # RPM is the spool actuator: raise Cruise_RPM with transient planner accel
-            # (not grade FF — steady climbs should use boost/throttle, not rev the CVT).
-            # Slew stays 2000/s up, 400/s down.
+            # RPM is the spool actuator: raise Cruise_RPM with transient planner accel.
+            # Below highway speed, grade stays off RPM so a steady climb does not spin the CVT.
+            # From 75 mph up, route 64 sagged until RPM rose with the climb, so add a faded
+            # uphill grade term and keep the same boost cap. Slew stays 2000/s up, 400/s down.
             rpm_hold = float(np.interp(CS.out.vEgo, CarControllerParams.PG_RPM_HOLD_BP, CarControllerParams.PG_RPM_HOLD_V))
             rpm_gain = float(np.interp(CS.out.vEgo, CarControllerParams.PG_RPM_GAIN_BP, CarControllerParams.PG_RPM_GAIN_V)) \
               if accel >= 0.0 else CarControllerParams.PG_RPM_GAIN_DOWN
             rpm_offset = min(accel * rpm_gain, CarControllerParams.PG_RPM_BOOST_MAX)
+            if accel_grade > 0.0:
+              grade_rpm_gain = float(np.interp(CS.out.vEgo, CarControllerParams.PG_RPM_GRADE_BP,
+                                               CarControllerParams.PG_RPM_GRADE_V))
+              rpm_offset = min(rpm_offset + accel_grade * grade_rpm_gain, CarControllerParams.PG_RPM_BOOST_MAX)
             if self.pg_rpm_last is None:
               self.pg_rpm_last = rpm_hold
             self.pg_rpm_last = rate_limit(rpm_hold + rpm_offset, self.pg_rpm_last,

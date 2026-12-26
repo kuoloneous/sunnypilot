@@ -540,6 +540,18 @@ class TestSubaruPreglobalBrakeConsistency:
     _, _, max_rpm = self.long_cmd_at(20.0, 2.0, pitch=0.0)
     assert max_rpm <= flat_rpm + 605
 
+  def test_highway_climb_raises_rpm_with_grade(self):
+    # Route 64: at 80 mph a ~0.27 m/s^2 climb sagged until Cruise_RPM rose about 165.
+    # Grade throttle alone left RPM at the flat hold.
+    _, _, flat_rpm = self.long_cmd_at(35.8, 0.0, pitch=0.0)
+    _, _, climb_rpm = self.long_cmd_at(35.8, 0.0, pitch=0.028)
+    assert climb_rpm > flat_rpm + 80
+    assert climb_rpm <= flat_rpm + 600
+    # 75 mph is inside the same fade.
+    _, _, flat_75 = self.long_cmd_at(33.5, 0.0, pitch=0.0)
+    _, _, climb_75 = self.long_cmd_at(33.5, 0.0, pitch=0.028)
+    assert climb_75 > flat_75 + 80
+
   def test_standstill_resume_releases_crawl_floor_immediately(self):
     # Route 0000004e seg2/seg8/seg20: waiting for accel > 0.35 and the 0.39 s crawl-floor
     # ramp pinned the camera brake ~0.5 s after the planner asked to go.

@@ -109,6 +109,11 @@ class CarControllerParams:
   PG_RPM_GAIN_V = [210, 330, 450, 650, 1150, 1350]
   PG_RPM_GAIN_DOWN = 100
   PG_RPM_BOOST_MAX = 600  # cap positive offset above hold; XT makes torque on boost, not revs
+  # Route 64: at 80 mph a 0.27 m/s^2 climb held only after Cruise_RPM rose ~165.
+  # Grade throttle alone left RPM at hold, and speed sagged ~1.7 mph until the
+  # integrator raised RPM. Fade in above 30 m/s so the old low-speed CVT spin stays fixed.
+  PG_RPM_GRADE_BP = [30.0, 33.0]  # m/s
+  PG_RPM_GRADE_V = [0.0, 750.0]  # rpm counts per m/s^2 of uphill grade
   PG_RPM_RATE_UP = 2000.0  # counts/s
   PG_RPM_RATE_DOWN = 400.0
   PG_RPM_MIN = 600
